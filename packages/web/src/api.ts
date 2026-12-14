@@ -1,0 +1,156 @@
+// Types mirror packages/server/src/query.ts (kept by hand; the server is the source of truth).
+
+export interface Asset {
+  id: number;
+  sha256: string | null;
+  media_id: string | null;
+  path: string | null;
+  kind: "image" | "video";
+  origin: string;
+  depth: number;
+  width: number | null;
+  height: number | null;
+  duration_sec: number | null;
+  thumbUrl: string | null;
+  fileUrl: string | null;
+  producedBy: number | null;
+}
+
+export type PromptToken = { type: "text"; text: string } | { type: "ref"; text: string; name: string };
+export interface PromptParts {
+  sentences: { text: string; clauses: { text: string; tokens: PromptToken[] }[] }[];
+  refs: string[];
+}
+
+export interface Annotation {
+  id: number;
+  asset_id: number;
+  kind: "note" | "markup";
+  text: string | null;
+  strokes: Stroke[] | null;
+  time_sec: number | null;
+  author: "user" | "claude";
+  created_at: string;
+}
+export interface Stroke {
+  points: [number, number][];
+  color?: string;
+  width?: number;
+}
+
+export type Input = Asset & { role: string; order: number; mention: string | null; group_id: number | null };
+export interface RunGroupRef {
+  id: number;
+  name: string;
+  kind: string;
+  mention: string | null;
+}
+
+export interface Take {
+  cut: string;
+  take_no: number;
+  run_id: number;
+  index: number;
+  stage: string | null;
+  provider: string;
+  model: string | null;
+  seed: string | null;
+  cost: number | null;
+  cost_unit: string | null;
+  prompt: string | null;
+  negative: string | null;
+  promptParts: PromptParts;
+  settings: Record<string, unknown> | null;
+  started_at: string | null;
+  created_at: string;
+  run_note: string | null;
+  refeed: boolean;
+  asset: Asset;
+  inputs: Input[];
+  groups: RunGroupRef[];
+  fixedFor: string[];
+  annotations: Annotation[];
+}
+
+export interface FixedTake {
+  stage: string;
+  take_no: number | null;
+  asset_id: number;
+  pinned_at: string;
+  reason: string | null;
+}
+
+export interface Cut {
+  id: string;
+  title: string | null;
+  created_at: string;
+  takes: number;
+  attempts: number;
+  last_take: number | null;
+  fixed: Record<string, FixedTake>;
+  fixedTake: FixedTake | null;
+  duration_sec: number | null;
+  duration_source: string | null;
+  prev_duration_sec: number | null;
+  start_sec: number;
+}
+
+export interface Group {
+  id: number;
+  name: string;
+  kind: "character" | "background" | "prop" | "other";
+  x: number | null;
+  y: number | null;
+  w: number | null;
+  h: number | null;
+  members: (Asset & { order: number; label: string | null })[];
+  runs: number;
+}
+
+export interface RunLite {
+  id: number;
+  cost: number | null;
+  cost_unit: string | null;
+}
+
+export type DiffOp = { op: "same" | "add" | "del"; text: string };
+export interface Comparison {
+  a: number;
+  b: number;
+  prompt: DiffOp[];
+  negative: DiffOp[];
+  fields: { key: string; a: unknown; b: unknown }[];
+  settings: { key: string; a: unknown; b: unknown }[];
+}
+
+async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const r = await fetch(url, {
+    method,
+    headers: body ? { "content-type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!r.ok) {
+    let msg = `HTTP ${r.status}`;
+    try {
+      msg = ((await r.json()) as { error?: string }).error ?? msg;
+    } catch {}
+    throw new Error(msg);
+  }
+  return (await r.json()) as T;
+}
+
+export const api = {
+  project: () => req<{ project: string }>("GET", "/api/project"),
+  cuts: () => req<Cut[]>("GET", "/api/cuts"),
+  takes: (cut: string) => req<Take[]>("GET", `/api/cuts/${encodeURIComponent(cut)}/takes`),
+  runs: () => req<RunLite[]>("GET", "/api/runs"),
+  groups: () => req<Group[]>("GET", "/api/groups"),
+  moveGroup: (id: number, box: { x: number; y: number }) => req<Group>("PATCH", `/api/groups/${id}`, box),
+  setFixed: (cut: string, take_no: number) => req("POST", `/api/cuts/${encodeURIComponent(cut)}/fixed`, { take_no }),
+  addNote: (assetId: number, text: string, time_sec?: number | null) =>
+    req<Annotation>("POST", `/api/assets/${assetId}/annotations`, { kind: "note", text, time_sec: time_sec ?? null, author: "user" }),
+  addMarkup: (assetId: number, strokes: Stroke[], time_sec?: number | null) =>
+    req<Annotation>("POST", `/api/assets/${assetId}/annotations`, { kind: "markup", strokes, time_sec: time_sec ?? null, author: "user" }),
+  deleteAnnotation: (id: number) => req("DELETE", `/api/annotations/${id}`),
+  compare: (a: number, b: number) => req<Comparison>("GET", `/api/compare?a=${a}&b=${b}`),
+};
