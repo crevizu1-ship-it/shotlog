@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
 
 CREATE TABLE IF NOT EXISTS asset (
   id         INTEGER PRIMARY KEY,
@@ -64,6 +65,8 @@ CREATE TABLE IF NOT EXISTS run_output (
   run_id   INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
   asset_id INTEGER NOT NULL REFERENCES asset(id),
   idx      INTEGER NOT NULL,
+  -- Take number within the run's cut (1, 2, 3... in ingest order); NULL when the run has no cut.
+  take_no  INTEGER,
   PRIMARY KEY (run_id, idx)
 );
 CREATE INDEX IF NOT EXISTS run_output_asset ON run_output(asset_id);
@@ -78,7 +81,46 @@ CREATE TABLE IF NOT EXISTS pin (
   reason    TEXT
 );
 CREATE INDEX IF NOT EXISTS pin_cut_stage ON pin(cut, stage, pinned_at);
+
+-- Notes and pencil markup on an asset. Originals are never modified.
+CREATE TABLE IF NOT EXISTS annotation (
+  id         INTEGER PRIMARY KEY,
+  asset_id   INTEGER NOT NULL REFERENCES asset(id),
+  kind       TEXT NOT NULL CHECK (kind IN ('note','markup')),
+  text       TEXT,
+  strokes    TEXT,  -- JSON [{points:[[x,y],...], color?, width?}], x/y normalized 0..1
+  time_sec   REAL,  -- video only
+  author     TEXT NOT NULL CHECK (author IN ('user','claude')),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS annotation_asset ON annotation(asset_id, created_at);
 `;
+
+/** Columns added after the first schema; applied to existing databases. */
+function migrate(db: DatabaseSync) {
+  const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
+  if (!cols("run_output").includes("take_no")) {
+    db.exec("ALTER TABLE run_output ADD COLUMN take_no INTEGER");
+    renumberAllTakes(db);
+  }
+}
+
+/** Number every take chronologically per cut (used once when migrating). */
+function renumberAllTakes(db: DatabaseSync) {
+  const rows = db
+    .prepare(
+      `SELECT ro.run_id, ro.idx, r.cut FROM run_output ro JOIN run r ON r.id = ro.run_id
+       WHERE r.cut IS NOT NULL ORDER BY r.cut, COALESCE(r.started_at, r.created_at), r.id, ro.idx`,
+    )
+    .all() as { run_id: number; idx: number; cut: string }[];
+  const upd = db.prepare("UPDATE run_output SET take_no = ? WHERE run_id = ? AND idx = ?");
+  const n = new Map<string, number>();
+  for (const r of rows) {
+    const k = (n.get(r.cut) ?? 0) + 1;
+    n.set(r.cut, k);
+    upd.run(k, r.run_id, r.idx);
+  }
+}
 
 export type DB = DatabaseSync;
 
@@ -86,6 +128,7 @@ export function openDb(file: string): DB {
   if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec(SCHEMA);
+  migrate(db);
   return db;
 }
 

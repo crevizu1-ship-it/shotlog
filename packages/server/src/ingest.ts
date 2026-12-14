@@ -200,7 +200,13 @@ export async function ingestSidecar(cfg: Config, db: DB, raw: unknown, sidecarNa
     const insIn = db.prepare("INSERT INTO run_input (run_id, asset_id, role, ord, mention) VALUES (?, ?, ?, ?, ?)");
     (s.inputs ?? []).forEach((inp, i) => insIn.run(runId, inputs[i].id, inp.role, i, inp.name ?? null));
 
-    const insOut = db.prepare("INSERT INTO run_output (run_id, asset_id, idx) VALUES (?, ?, ?)");
+    // Takes are numbered per cut in ingest order (1, 2, 3...).
+    const lastTake = s.cut
+      ? (db
+          .prepare("SELECT COALESCE(MAX(ro.take_no), 0) AS n FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = ?")
+          .get(s.cut) as { n: number }).n
+      : null;
+    const insOut = db.prepare("INSERT INTO run_output (run_id, asset_id, idx, take_no) VALUES (?, ?, ?, ?)");
     outputs.forEach((o, i) => {
       const asset =
         getAsset(db, "sha256", o.sha) ??
@@ -213,7 +219,7 @@ export async function ingestSidecar(cfg: Config, db: DB, raw: unknown, sidecarNa
           depth: outDepth,
           parent_id: null,
         });
-      insOut.run(runId, asset.id, i);
+      insOut.run(runId, asset.id, i, lastTake == null ? null : lastTake + i + 1);
     });
     db.exec("COMMIT");
   } catch (e) {
@@ -247,10 +253,37 @@ function uniqueTarget(dir: string, name: string): string {
 
 export type FileOutcome = { file: string; ok: true; runId: number; duplicate: boolean } | { file: string; ok: false; error: string };
 
-/** Ingest one sidecar file in inbox/ and move it to processed/ or failed/. */
-export async function ingestFile(cfg: Config, db: DB, file: string): Promise<FileOutcome> {
+/**
+ * Ingest one sidecar file in inbox/ and move it to processed/ or failed/.
+ * The file is first claimed by renaming it into inbox/.claimed/, so two
+ * processes (web server and MCP server) never ingest the same sidecar.
+ * Returns null when another process already took it.
+ */
+export async function ingestFile(cfg: Config, db: DB, inboxFile: string): Promise<FileOutcome | null> {
   const p = dataPaths(cfg);
-  const name = path.basename(file);
+  const name = path.basename(inboxFile);
+  const claimDir = path.join(p.inbox, ".claimed");
+  fs.mkdirSync(claimDir, { recursive: true });
+  const file = path.join(claimDir, `${process.pid}-${Date.now()}-${name}`);
+  try {
+    fs.renameSync(inboxFile, file);
+  } catch {
+    return null;
+  }
+  return ingestClaimed(cfg, db, file, name);
+}
+
+/** Write a sidecar straight into the claimed area and ingest it (used by the MCP log_run tool). */
+export async function writeAndIngest(cfg: Config, db: DB, sidecar: unknown, name: string): Promise<FileOutcome> {
+  const claimDir = path.join(dataPaths(cfg).inbox, ".claimed");
+  fs.mkdirSync(claimDir, { recursive: true });
+  const file = path.join(claimDir, `${process.pid}-${Date.now()}-${name}`);
+  fs.writeFileSync(file, JSON.stringify(sidecar, null, 2));
+  return ingestClaimed(cfg, db, file, name);
+}
+
+async function ingestClaimed(cfg: Config, db: DB, file: string, name: string): Promise<FileOutcome> {
+  const p = dataPaths(cfg);
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8"));
     const r = await ingestSidecar(cfg, db, raw, name);
@@ -280,7 +313,8 @@ export async function scanInbox(cfg: Config, db: DB): Promise<FileOutcome[]> {
     .sort();
   for (const f of files) {
     const r = await ingestFile(cfg, db, f);
-    console.log(r.ok ? `[shotlog] ingested ${r.file} -> run ${r.runId}${r.duplicate ? " (duplicate job_id, skipped)" : ""}` : `[shotlog] FAILED ${r.file}: ${r.error}`);
+    if (!r) continue;
+    console.error(r.ok ? `[shotlog] ingested ${r.file} -> run ${r.runId}${r.duplicate ? " (duplicate job_id, skipped)" : ""}` : `[shotlog] FAILED ${r.file}: ${r.error}`);
     results.push(r);
   }
   return results;

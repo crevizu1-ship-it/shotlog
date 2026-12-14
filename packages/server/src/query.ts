@@ -1,5 +1,6 @@
 import { now, type DB } from "./db.js";
 import { diffSettings, diffWords } from "./diff.js";
+import { promptParts, type PromptParts } from "./prompt.js";
 import type { AssetRow, RunRow } from "./types.js";
 
 export interface AssetView {
@@ -21,8 +22,10 @@ export interface AssetView {
 
 export interface RunView extends Omit<RunRow, "settings"> {
   settings: Record<string, unknown> | null;
+  /** Display split of the prompt; `prompt` itself stays exactly as received. */
+  promptParts: PromptParts;
   inputs: (AssetView & { role: string; order: number; mention: string | null })[];
-  outputs: (AssetView & { index: number })[];
+  outputs: (AssetView & { index: number; take_no: number | null })[];
   maxInputDepth: number;
   /** Stage ref_image fed with something that is itself generated (depth >= 1). */
   refeed: boolean;
@@ -98,20 +101,21 @@ function attach(db: DB, runs: RunRow[]): RunView[] {
     .all(...ids) as unknown as (AssetRow & { run_id: number; role: string; ord: number; mention: string | null })[];
   const outs = db
     .prepare(
-      `SELECT ro.run_id, ro.idx, a.* FROM run_output ro JOIN asset a ON a.id = ro.asset_id
+      `SELECT ro.run_id, ro.idx, ro.take_no, a.* FROM run_output ro JOIN asset a ON a.id = ro.asset_id
        WHERE ro.run_id IN (${ph}) ORDER BY ro.idx`,
     )
-    .all(...ids) as unknown as (AssetRow & { run_id: number; idx: number })[];
+    .all(...ids) as unknown as (AssetRow & { run_id: number; idx: number; take_no: number | null })[];
 
   return runs.map((r) => {
     const inputs = ins
       .filter((i) => i.run_id === r.id)
       .map((i) => ({ ...assetView(i, producedBy), role: i.role, order: i.ord, mention: i.mention }));
-    const outputs = outs.filter((o) => o.run_id === r.id).map((o) => ({ ...assetView(o, producedBy), index: o.idx }));
+    const outputs = outs.filter((o) => o.run_id === r.id).map((o) => ({ ...assetView(o, producedBy), index: o.idx, take_no: o.take_no }));
     const maxInputDepth = inputs.reduce((m, a) => Math.max(m, a.depth), 0);
     return {
       ...r,
       settings: r.settings ? (JSON.parse(r.settings) as Record<string, unknown>) : null,
+      promptParts: promptParts(r.prompt),
       inputs,
       outputs,
       maxInputDepth,
@@ -162,15 +166,6 @@ export function listPins(db: DB, opts: { cut?: string; history?: boolean } = {})
     .all(...args) as unknown as PinRow[];
 }
 
-export function listCuts(db: DB) {
-  return db
-    .prepare(
-      `SELECT c.id, c.title, c.created_at, COUNT(r.id) AS runs
-       FROM cut c LEFT JOIN run r ON r.cut = c.id GROUP BY c.id ORDER BY c.id`,
-    )
-    .all();
-}
-
 /** Prompt word diff + changed settings between two runs (a = base). */
 export function compareRuns(db: DB, a: number, b: number) {
   const ra = getRun(db, a);
@@ -186,4 +181,226 @@ export function compareRuns(db: DB, a: number, b: number) {
     fields: diffSettings(pick(ra), pick(rb)),
     settings: diffSettings(ra.settings ?? {}, rb.settings ?? {}),
   };
+}
+
+// ---------------------------------------------------------------- takes & cuts
+
+/** A take = one output of a run inside a cut. */
+export interface TakeView {
+  cut: string;
+  take_no: number;
+  run_id: number;
+  index: number;
+  stage: string | null;
+  provider: string;
+  model: string | null;
+  seed: string | null;
+  cost: number | null;
+  cost_unit: string | null;
+  prompt: string | null;
+  negative: string | null;
+  promptParts: PromptParts;
+  settings: Record<string, unknown> | null;
+  started_at: string | null;
+  created_at: string;
+  run_note: string | null;
+  refeed: boolean;
+  asset: AssetView;
+  inputs: RunView["inputs"];
+  /** Stages for which this take is the current fixed (approved) one. */
+  fixedFor: string[];
+  annotations: AnnotationView[];
+}
+
+function naturalCompare(a: string, b: string) {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+}
+
+function takesFromRuns(db: DB, cut: string, runs: RunView[]): TakeView[] {
+  const pins = listPins(db, { cut });
+  const out: TakeView[] = [];
+  for (const r of runs) {
+    for (const o of r.outputs) {
+      if (o.take_no == null) continue;
+      const { index, take_no, ...asset } = o;
+      out.push({
+        cut,
+        take_no,
+        run_id: r.id,
+        index,
+        stage: r.stage,
+        provider: r.provider,
+        model: r.model,
+        seed: r.seed,
+        cost: r.cost,
+        cost_unit: r.cost_unit,
+        prompt: r.prompt,
+        negative: r.negative,
+        promptParts: r.promptParts,
+        settings: r.settings,
+        started_at: r.started_at,
+        created_at: r.created_at,
+        run_note: r.note,
+        refeed: r.refeed,
+        asset,
+        inputs: r.inputs,
+        fixedFor: pins.filter((p) => p.asset_id === asset.id).map((p) => p.stage),
+        annotations: listAnnotations(db, asset.id),
+      });
+    }
+  }
+  return out.sort((a, b) => a.take_no - b.take_no);
+}
+
+/** All takes of a cut, take 1 first. */
+export function listTakes(db: DB, cut: string): TakeView[] {
+  return takesFromRuns(db, cut, listRuns(db, { cut }));
+}
+
+export function getTake(db: DB, cut: string, takeNo: number): TakeView | null {
+  const row = db
+    .prepare("SELECT ro.run_id FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = ? AND ro.take_no = ?")
+    .get(cut, takeNo) as { run_id: number } | undefined;
+  if (!row) return null;
+  const run = getRun(db, row.run_id)!;
+  return takesFromRuns(db, cut, [run]).find((t) => t.take_no === takeNo) ?? null;
+}
+
+export interface FixedTake {
+  stage: string;
+  take_no: number | null;
+  asset_id: number;
+  pinned_at: string;
+  reason: string | null;
+}
+
+export interface CutView {
+  id: string;
+  title: string | null;
+  created_at: string;
+  takes: number;
+  /** Current fixed take per stage. */
+  fixed: Record<string, FixedTake>;
+  /** Most recently fixed take of any stage, or null. */
+  fixedTake: FixedTake | null;
+}
+
+function takeNoOf(db: DB, cut: string, assetId: number): number | null {
+  const r = db
+    .prepare(
+      "SELECT MIN(ro.take_no) AS n FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = ? AND ro.asset_id = ?",
+    )
+    .get(cut, assetId) as { n: number | null };
+  return r.n;
+}
+
+/** Cuts in natural order (cut2 before cut10) with take counts and fixed takes. */
+export function listCuts(db: DB): CutView[] {
+  const cuts = db
+    .prepare(
+      `SELECT c.id, c.title, c.created_at,
+              (SELECT COUNT(*) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = c.id) AS takes
+       FROM cut c`,
+    )
+    .all() as { id: string; title: string | null; created_at: string; takes: number }[];
+  const pins = listPins(db);
+  return cuts
+    .sort((a, b) => naturalCompare(a.id, b.id))
+    .map((c) => {
+      const fixed: Record<string, FixedTake> = {};
+      let latest: FixedTake | null = null;
+      for (const p of pins.filter((p) => p.cut === c.id)) {
+        const f = { stage: p.stage, take_no: takeNoOf(db, c.id, p.asset_id), asset_id: p.asset_id, pinned_at: p.pinned_at, reason: p.reason };
+        fixed[p.stage] = f;
+        if (!latest || f.pinned_at > latest.pinned_at) latest = f;
+      }
+      return { ...c, fixed, fixedTake: latest };
+    });
+}
+
+/** Fix (approve) a take for its cut. Stage defaults to the take's run stage. */
+export function setFixed(db: DB, cut: string, takeNo: number, opts: { stage?: string; reason?: string | null } = {}) {
+  const t = getTake(db, cut, takeNo);
+  if (!t) throw new Error(`no take ${takeNo} in cut ${cut}`);
+  const stage = opts.stage ?? t.stage;
+  if (!stage) throw new Error("this take has no stage; pass stage explicitly");
+  return addPin(db, { cut, stage, asset_id: t.asset.id, reason: opts.reason });
+}
+
+// ---------------------------------------------------------------- annotations
+
+export interface Stroke {
+  points: [number, number][];
+  color?: string;
+  width?: number;
+}
+
+export interface AnnotationView {
+  id: number;
+  asset_id: number;
+  kind: "note" | "markup";
+  text: string | null;
+  strokes: Stroke[] | null;
+  time_sec: number | null;
+  author: "user" | "claude";
+  created_at: string;
+}
+
+interface AnnotationRow extends Omit<AnnotationView, "strokes"> {
+  strokes: string | null;
+}
+
+function annotationView(r: AnnotationRow): AnnotationView {
+  return { ...r, strokes: r.strokes ? (JSON.parse(r.strokes) as Stroke[]) : null };
+}
+
+export function listAnnotations(db: DB, assetId: number): AnnotationView[] {
+  return (
+    db.prepare("SELECT * FROM annotation WHERE asset_id = ? ORDER BY created_at, id").all(assetId) as unknown as AnnotationRow[]
+  ).map(annotationView);
+}
+
+export class ValidationError extends Error {}
+
+function validateStrokes(v: unknown): Stroke[] {
+  if (!Array.isArray(v)) throw new ValidationError("strokes must be an array");
+  return v.map((s, i) => {
+    const st = s as Stroke;
+    if (!st || !Array.isArray(st.points) || st.points.length === 0) throw new ValidationError(`strokes[${i}].points must be a non-empty array`);
+    for (const pt of st.points) {
+      if (!Array.isArray(pt) || pt.length !== 2 || pt.some((n) => typeof n !== "number" || n < 0 || n > 1))
+        throw new ValidationError(`strokes[${i}].points must be [x, y] pairs normalized to 0..1`);
+    }
+    const out: Stroke = { points: st.points.map(([x, y]) => [x, y]) };
+    if (st.color != null) out.color = String(st.color);
+    if (st.width != null) {
+      if (typeof st.width !== "number" || st.width <= 0) throw new ValidationError(`strokes[${i}].width must be a positive number`);
+      out.width = st.width;
+    }
+    return out;
+  });
+}
+
+export function addAnnotation(
+  db: DB,
+  a: { asset_id: number; kind?: string; text?: string | null; strokes?: unknown; time_sec?: number | null; author?: string },
+): AnnotationView {
+  if (!getAsset(db, a.asset_id)) throw new ValidationError(`unknown asset ${a.asset_id}`);
+  const kind = a.kind ?? (a.strokes ? "markup" : "note");
+  if (kind !== "note" && kind !== "markup") throw new ValidationError("kind must be note or markup");
+  const author = a.author ?? "user";
+  if (author !== "user" && author !== "claude") throw new ValidationError("author must be user or claude");
+  const text = a.text == null || a.text === "" ? null : String(a.text);
+  const strokes = a.strokes == null ? null : validateStrokes(a.strokes);
+  if (kind === "note" && !text) throw new ValidationError("a note needs text");
+  if (kind === "markup" && !strokes) throw new ValidationError("markup needs strokes");
+  if (a.time_sec != null && (typeof a.time_sec !== "number" || a.time_sec < 0)) throw new ValidationError("time_sec must be >= 0");
+  const r = db
+    .prepare("INSERT INTO annotation (asset_id, kind, text, strokes, time_sec, author, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run(a.asset_id, kind, text, strokes ? JSON.stringify(strokes) : null, a.time_sec ?? null, author, now());
+  return annotationView(db.prepare("SELECT * FROM annotation WHERE id = ?").get(Number(r.lastInsertRowid)) as unknown as AnnotationRow);
+}
+
+export function deleteAnnotation(db: DB, id: number): boolean {
+  return db.prepare("DELETE FROM annotation WHERE id = ?").run(id).changes > 0;
 }

@@ -5,7 +5,24 @@ import { fileURLToPath } from "node:url";
 import { dataPaths, type Config } from "./config.js";
 import type { DB } from "./db.js";
 import { scanInbox } from "./ingest.js";
-import { addPin, compareRuns, getAsset, getRun, listCuts, listPins, listRuns, setNote } from "./query.js";
+import { checkInputs } from "./inspect.js";
+import {
+  addAnnotation,
+  addPin,
+  compareRuns,
+  deleteAnnotation,
+  getAsset,
+  getRun,
+  getTake,
+  listAnnotations,
+  listCuts,
+  listPins,
+  listRuns,
+  listTakes,
+  setFixed,
+  setNote,
+  ValidationError,
+} from "./query.js";
 import { STAGES } from "./types.js";
 
 const MIME: Record<string, string> = {
@@ -146,7 +163,61 @@ export function createServer(cfg: Config, db: DB) {
       return out ? json(res, 200, out) : json(res, 404, { error: "run not found" });
     }
 
-    if (method === "GET" && a === "cuts") return json(res, 200, listCuts(db));
+    if (a === "cuts") {
+      if (method === "GET" && !b) return json(res, 200, listCuts(db));
+      if (method === "GET" && c === "takes" && !parts[4]) return json(res, 200, listTakes(db, b));
+      if (method === "GET" && c === "takes") {
+        const t = getTake(db, b, intParam(parts[4], "take number"));
+        return t ? json(res, 200, t) : json(res, 404, { error: "take not found" });
+      }
+      if (method === "POST" && c === "fixed") {
+        const body = await readBody(req);
+        try {
+          const pin = setFixed(db, b, intParam(String(body.take_no), "take_no"), {
+            stage: typeof body.stage === "string" ? body.stage : undefined,
+            reason: body.reason == null ? null : String(body.reason),
+          });
+          return json(res, 201, pin);
+        } catch (e) {
+          throw new HttpError(404, (e as Error).message);
+        }
+      }
+    }
+
+    if (a === "assets" && c === "annotations") {
+      const assetId = intParam(b, "asset id");
+      if (method === "GET") return json(res, 200, listAnnotations(db, assetId));
+      if (method === "POST") {
+        const body = await readBody(req);
+        try {
+          return json(
+            res,
+            201,
+            addAnnotation(db, {
+              asset_id: assetId,
+              kind: body.kind as string | undefined,
+              text: body.text as string | undefined,
+              strokes: body.strokes,
+              time_sec: body.time_sec as number | undefined,
+              author: body.author as string | undefined,
+            }),
+          );
+        } catch (e) {
+          if (e instanceof ValidationError) throw new HttpError(400, e.message);
+          throw e;
+        }
+      }
+    }
+    if (method === "DELETE" && a === "annotations") {
+      if (!deleteAnnotation(db, intParam(b, "annotation id"))) throw new HttpError(404, "annotation not found");
+      return json(res, 200, { ok: true });
+    }
+
+    if (method === "POST" && a === "check-inputs") {
+      const body = await readBody(req);
+      if (!Array.isArray(body.paths) || body.paths.some((p) => typeof p !== "string")) throw new HttpError(400, "paths must be an array of strings");
+      return json(res, 200, await checkInputs(cfg, db, body.paths as string[]));
+    }
 
     if (a === "pins") {
       if (method === "GET") return json(res, 200, listPins(db, { cut: q("cut"), history: q("history") === "1" }));
