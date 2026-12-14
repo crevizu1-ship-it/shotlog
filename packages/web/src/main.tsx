@@ -30,7 +30,7 @@ interface Run {
   note: string | null;
   refeed: boolean;
   inputs: (Asset & { role: string; mention: string | null })[];
-  outputs: Asset[];
+  outputs: (Asset & { take_no: number | null })[];
 }
 
 const box: React.CSSProperties = { border: "1px solid #ccc", borderRadius: 6, padding: 10, margin: "10px 0" };
@@ -61,7 +61,7 @@ function RunItem({ run, onSaved }: { run: Run; onSaved: () => void }) {
         결과:{" "}
         {run.outputs.map((o) => (
           <span key={o.id} style={{ marginRight: 8 }}>
-            <Thumb a={o} size={200} /> d{o.depth}
+            <Thumb a={o} size={200} /> {o.take_no != null && `테이크 ${o.take_no} · `}d{o.depth}
           </span>
         ))}
       </div>

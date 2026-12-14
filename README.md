@@ -86,7 +86,10 @@ npm run dev:web                            # Vite 개발 서버 (/api 는 7420�
 - 파일은 sha256으로 식별합니다. 같은 해시 = 같은 에셋.
 - **depth**: 원본 프레임·캐릭터 시트·그 크롭 = 0, 생성 결과 = 입력 depth 최댓값 + 1, 크롭·수작업 수정은 부모 depth를 물려받음.
 - `ref_image` 단계에서 depth ≥ 1 입력을 쓰면 재투입 경고(`refeed: true`).
-- 핀(cut, stage별 선택본)은 이력을 남기고, 가장 최근 핀이 현재 선택입니다.
+- **테이크**: 컷 안의 생성 결과 하나 = 테이크. 컷마다 1, 2, 3… 순서로 번호가 붙습니다(기록된 순서).
+- **확정 테이크**: 컷·단계(stage)별로 하나를 확정(핀)할 수 있고, 이력이 남으며 가장 최근 것이 현재 확정입니다.
+- **프롬프트**: 받은 그대로(힉스필드 `@참조` 포함) 저장합니다. 화면용으로 문장 / 쉼표 구 / `@참조` 토큰으로 나눈 `promptParts` 를 함께 돌려주며, 이어 붙이면 원문과 똑같습니다.
+- **주석(annotation)**: 테이크(에셋)에 붙는 비고(note)와 펜슬 마킹(markup, 0~1 정규화 좌표 스트로크). 영상은 `time_sec` 로 특정 시점에 붙입니다. 원본 파일은 건드리지 않습니다. 작성자는 `user` 또는 `claude`.
 
 ### 사이드카 형식
 
@@ -129,11 +132,34 @@ npm run dev:web                            # Vite 개발 서버 (/api 는 7420�
 | GET | `/api/runs/:id` | 실행 하나 |
 | PUT | `/api/runs/:id/note` | 비고 수정 `{ "note": "..." }` |
 | GET | `/api/compare?a=&b=` | 프롬프트 단어 diff + 바뀐 설정 키 |
-| GET | `/api/cuts` | 컷 목록 |
+| GET | `/api/cuts` | 컷 목록 (순서대로, 테이크 수, 단계별 확정 테이크 `fixed`, 최근 확정 `fixedTake`) |
+| GET | `/api/cuts/:cut/takes` | 컷의 테이크 목록 (테이크 1부터) |
+| GET | `/api/cuts/:cut/takes/:no` | 테이크 하나 (프롬프트 원문 + promptParts, 입력, 주석, 확정 여부) |
+| POST | `/api/cuts/:cut/fixed` | 테이크 확정 `{ "take_no", "stage"?, "reason"? }` |
+| GET | `/api/assets/:id/annotations` | 주석 목록 |
+| POST | `/api/assets/:id/annotations` | 주석 추가 `{ "kind": "note"\|"markup", "text", "strokes", "time_sec", "author" }` |
+| DELETE | `/api/annotations/:id` | 주석 삭제 |
+| POST | `/api/check-inputs` | 입력으로 쓸 파일들의 depth·재투입 경고 `{ "paths": [...] }` |
 | GET | `/api/pins?cut=&history=1` | 현재 핀 (history=1 이면 전체 이력) |
 | POST | `/api/pins` | 핀 지정 `{ "cut", "stage", "asset_id", "reason" }` |
 | GET | `/api/thumbs/:assetId` | 썸네일 |
 | GET | `/api/files/:assetId` | 원본 파일 (Range 지원) |
 | POST | `/api/ingest` | inbox 즉시 처리 |
+
+## Claude Code 플러그인 (MCP)
+
+`.mcp.json` 이 `packages/server/dist/mcp.js` 를 MCP 서버(stdio)로 등록합니다. 먼저 `npm run build` 가 필요합니다.
+어느 Claude Code 세션에서든 같은 도구를 쓰며, 프로젝트 폴더는 도구의 `project` 인자 → `SHOTLOG_PROJECT` → 현재 폴더 순으로 정합니다.
+웹 서버와 동시에 써도 됩니다 (같은 SQLite를 WAL 모드로 공유).
+
+| 도구 | 설명 |
+| --- | --- |
+| `log_run` | 생성 하나 기록 (사이드카 작성 후 바로 수집). 결과가 컷의 새 테이크가 됨 |
+| `list_cuts` | 컷 목록 + 확정 테이크 |
+| `list_takes(cut)` | 컷의 테이크 요약 (모델, 프롬프트, depth, 비고, 확정 여부) |
+| `get_take(cut, take)` | 테이크 상세 |
+| `add_note(cut, take \| asset_id, text, time_sec?, strokes?)` | 비고(왜 실패했는지 등) 또는 마킹 추가. 기본 작성자 claude |
+| `set_fixed(cut, take, stage?, reason?)` | 테이크 확정 |
+| `check_inputs(paths)` | 생성 전에 입력 파일의 depth 확인, 재투입 경고 |
 
 웹 뷰어(`packages/web`)는 지금은 API 확인용 임시 목록입니다. 타임라인·콘티북 캔버스 UI는 설계 확정 후 구현합니다.
