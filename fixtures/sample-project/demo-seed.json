@@ -1,0 +1,21 @@
+{
+  "groups": [
+    { "name": "미나", "kind": "character", "members": [["source/mina_sheet.png", "시트"], ["source/mina_side.png", "측면"], ["source/mina_face_crop.png", "얼굴"]] },
+    { "name": "골목", "kind": "background", "members": [["source/alley_day.png", "낮"], ["source/alley_night.png", "밤"]] },
+    { "name": "장갑", "kind": "prop", "members": [["source/glove_crop.png", "벙어리장갑"]] }
+  ],
+  "fixed": [
+    { "cut": "cut01", "take": 2, "reason": "손 모양 괜찮음" },
+    { "cut": "cut01", "take": 4 },
+    { "cut": "cut01", "take": 5, "reason": "2초 버전으로 교체" },
+    { "cut": "cut03", "take": 2 },
+    { "cut": "cut03", "take": 3 }
+  ],
+  "notes": [
+    { "cut": "cut01", "take": 1, "text": "벙어리장갑에 손가락이 생김", "author": "claude" },
+    { "cut": "cut01", "take": 3, "text": "T2를 레퍼런스로 재투입한 탓에 눈 화장이 진해짐", "author": "claude" },
+    { "cut": "cut01", "take": 4, "text": "손 모양 깨짐", "time_sec": 0.4, "author": "claude" },
+    { "cut": "cut02", "take": 1, "text": "안개가 너무 진함", "author": "user" },
+    { "cut": "cut03", "take": 1, "text": "메이크업이 시트보다 진함", "author": "claude" }
+  ]
+}

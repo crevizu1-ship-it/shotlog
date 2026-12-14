@@ -1,0 +1,14 @@
+{
+  "provider": "higgsfield",
+  "model": "seedance-2.5",
+  "job_id": "hf-job-0010",
+  "cut": "cut03",
+  "stage": "video",
+  "prompt": "@start 그녀가 골목을 천천히 걸어간다, 눈이 내린다",
+  "settings": { "seed": 91, "duration": 3 },
+  "inputs": [{ "path": "renders/cut03_ref_v2.png", "role": "first_frame", "name": "start" }, { "group": "미나", "name": "미나" }],
+  "outputs": [{ "path": "renders/cut03_video_v1.mp4" }],
+  "cost": { "amount": 30, "unit": "credits" },
+  "started_at": "2026-12-14T10:05:00Z",
+  "created_by": "cv"
+}

@@ -1,0 +1,19 @@
+{
+  "provider": "higgsfield",
+  "model": "nano-banana-pro",
+  "job_id": "hf-job-0008",
+  "cut": "cut03",
+  "stage": "ref_image",
+  "prompt": "@frame 장면 그대로, 카메라 앵글과 구도 동일. 왼쪽 인물을 @미나 의 의상과 헤어로 교체, 배경은 @골목 밤. 흰색 니트 벙어리장갑 @장갑, 손가락 구분 없음",
+  "settings": { "seed": 1234, "aspect_ratio": "16:9", "resolution": "2k" },
+  "inputs": [
+    { "path": "source/cut03_frame.png", "role": "base_frame", "name": "frame" },
+    { "group": "미나", "name": "미나" },
+    { "group": "골목", "name": "골목" },
+    { "group": "장갑", "name": "장갑" }
+  ],
+  "outputs": [{ "path": "renders/cut03_ref_v1.png" }],
+  "cost": { "amount": 2, "unit": "credits" },
+  "started_at": "2026-12-14T09:50:00Z",
+  "created_by": "cv"
+}
