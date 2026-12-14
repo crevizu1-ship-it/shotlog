@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { dataPaths, type Config } from "../src/config.js";
+import { openDb, type DB } from "../src/db.js";
+import { ingestSidecar } from "../src/ingest.js";
+import { checkInputs } from "../src/inspect.js";
+import { promptParts } from "../src/prompt.js";
+import { addAnnotation, getTake, listCuts, listTakes, setFixed, ValidationError } from "../src/query.js";
+
+const FIXTURE = path.resolve(import.meta.dirname, "../../../fixtures/sample-project");
+const SERVER_DIR = path.resolve(import.meta.dirname, "..");
+
+let cfg: Config;
+let db: DB;
+let tmp: string;
+
+before(async () => {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "shotlog-takes-"));
+  fs.cpSync(FIXTURE, tmp, { recursive: true });
+  cfg = { project: tmp, dataDir: path.join(tmp, ".shotlog"), host: "127.0.0.1", port: 0 };
+  db = openDb(dataPaths(cfg).db);
+  for (const f of fs.readdirSync(path.join(tmp, "sidecars")).sort()) {
+    if (f.includes("broken")) continue;
+    await ingestSidecar(cfg, db, JSON.parse(fs.readFileSync(path.join(tmp, "sidecars", f), "utf8")), f);
+  }
+});
+
+after(() => {
+  db?.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("takes are numbered per cut in order", () => {
+  const cut01 = listTakes(db, "cut01");
+  assert.deepEqual(cut01.map((t) => [t.take_no, t.asset.path]), [
+    [1, "renders/cut01_ref_v1.png"],
+    [2, "renders/cut01_ref_v2.png"],
+    [3, "renders/cut01_ref_v3_refeed.png"],
+    [4, "renders/cut01_video_v1.mp4"],
+  ]);
+  const cut02 = listTakes(db, "cut02");
+  assert.deepEqual(cut02.map((t) => [t.take_no, t.index]), [
+    [1, 0],
+    [2, 1],
+  ]);
+  assert.equal(getTake(db, "cut01", 3)?.refeed, true);
+  assert.equal(getTake(db, "cut01", 9), null);
+});
+
+test("cuts come in natural order with their fixed take", () => {
+  assert.deepEqual(listCuts(db).map((c) => [c.id, c.takes, c.fixedTake]), [
+    ["cut01", 4, null],
+    ["cut02", 2, null],
+  ]);
+  setFixed(db, "cut01", 1, { reason: "first" });
+  setFixed(db, "cut01", 2, { reason: "hands ok" });
+  setFixed(db, "cut01", 4);
+  const c = listCuts(db)[0];
+  assert.equal(c.fixed.ref_image.take_no, 2);
+  assert.equal(c.fixed.video.take_no, 4);
+  assert.equal(c.fixedTake?.take_no, 4);
+  assert.deepEqual(getTake(db, "cut01", 2)?.fixedFor, ["ref_image"]);
+  assert.throws(() => setFixed(db, "cut01", 99), /no take 99/);
+});
+
+test("prompt parts keep the original text exactly", () => {
+  const p = "@image1 girl on a rooftop, @Mina face. Wind 1.5x stronger!\n두번째 문장, @캐릭터_2 표정";
+  const parts = promptParts(p);
+  const joined = parts.sentences.map((s) => s.clauses.map((c) => c.tokens.map((t) => t.text).join("")).join("")).join("");
+  assert.equal(joined, p);
+  assert.deepEqual(parts.refs, ["image1", "Mina", "캐릭터_2"]);
+  assert.equal(parts.sentences.length, 3);
+  assert.equal(parts.sentences[0].clauses.length, 2);
+  assert.deepEqual(parts.sentences[0].clauses[1].tokens[0], { type: "ref", text: "@Mina", name: "Mina" });
+  assert.equal(listTakes(db, "cut01")[0].prompt, "@frame girl standing on a rooftop at dusk, @mina face, soft rim light, 35mm film still");
+});
+
+test("annotations: notes and validated markup", () => {
+  const t = getTake(db, "cut01", 4)!;
+  addAnnotation(db, { asset_id: t.asset.id, text: "왼손 손가락이 6개", time_sec: 1.2, author: "claude" });
+  addAnnotation(db, { asset_id: t.asset.id, strokes: [{ points: [[0.1, 0.2], [0.3, 0.4]], color: "#f00", width: 3 }] });
+  assert.throws(() => addAnnotation(db, { asset_id: t.asset.id, strokes: [{ points: [[1.5, 0]] }] }), ValidationError);
+  assert.throws(() => addAnnotation(db, { asset_id: t.asset.id, kind: "note" }), /needs text/);
+  const anns = getTake(db, "cut01", 4)!.annotations;
+  assert.deepEqual(anns.map((a) => [a.kind, a.author, a.time_sec]), [
+    ["note", "claude", 1.2],
+    ["markup", "user", null],
+  ]);
+  assert.deepEqual(anns[1].strokes?.[0].points, [[0.1, 0.2], [0.3, 0.4]]);
+});
+
+test("check_inputs reports depth and re-feed warnings", async () => {
+  const r = await checkInputs(cfg, db, ["source/cut01_frame.png", "renders/cut01_ref_v2.png", "nope.png"]);
+  assert.deepEqual(r.map((x) => [x.known, x.depth, !!x.warning]), [
+    [true, 0, false],
+    [true, 1, true],
+    [false, null, true],
+  ]);
+  assert.deepEqual(r[1].takes, [{ cut: "cut01", take_no: 2 }]);
+});
+
+test("existing databases get take numbers on upgrade", () => {
+  const file = path.join(tmp, "old.db");
+  const old = openDb(file);
+  old.exec("UPDATE run_output SET take_no = NULL");
+  old.exec("ALTER TABLE run_output DROP COLUMN take_no");
+  old.close();
+  const copy = openDb(dataPaths(cfg).db); // sanity: reopening a current db is a no-op
+  copy.close();
+  const reopened = openDb(file);
+  const cols = (reopened.prepare("PRAGMA table_info(run_output)").all() as { name: string }[]).map((c) => c.name);
+  assert.ok(cols.includes("take_no"));
+  reopened.close();
+});
+
+test("MCP server over stdio: log_run, list_takes, add_note, set_fixed", async () => {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ["--disable-warning=ExperimentalWarning", "--import", "tsx", "src/mcp.ts"],
+    cwd: SERVER_DIR,
+    env: { ...(process.env as Record<string, string>), SHOTLOG_PROJECT: tmp },
+    stderr: "ignore",
+  });
+  const client = new Client({ name: "test", version: "0" });
+  await client.connect(transport);
+  try {
+    const tools = (await client.listTools()).tools.map((t) => t.name).sort();
+    assert.deepEqual(tools, ["add_note", "check_inputs", "get_take", "list_cuts", "list_takes", "log_run", "set_fixed"]);
+
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const r = (await client.callTool({ name, arguments: args })) as { content: { text: string }[]; isError?: boolean };
+      if (r.isError) throw new Error(r.content[0].text);
+      return JSON.parse(r.content[0].text);
+    };
+
+    const logged = await call("log_run", {
+      provider: "manual",
+      model: "photoshop",
+      cut: "cut02",
+      stage: "ref_image",
+      prompt: "@base retouched",
+      inputs: [{ path: "renders/cut02_comfy_00001.png", role: "base_frame", name: "base" }],
+      outputs: [{ path: "source/cut01_frame.png" }],
+    });
+    assert.deepEqual(logged.takes, [3]);
+
+    const takes = await call("list_takes", { cut: "cut02" });
+    assert.equal(takes.length, 3);
+
+    const note = await call("add_note", { cut: "cut02", take: 1, text: "안개가 너무 진함" });
+    assert.equal(note.author, "claude");
+    const fixed = await call("set_fixed", { cut: "cut02", take: 2, reason: "best fog" });
+    assert.equal(fixed.stage, "ref_image");
+    const cuts = await call("list_cuts", {});
+    assert.equal(cuts.find((c: { id: string }) => c.id === "cut02").fixedTake.take_no, 2);
+    const take = await call("get_take", { cut: "cut02", take: 1 });
+    assert.equal(take.annotations[0].text, "안개가 너무 진함");
+    const bad = (await client.callTool({ name: "get_take", arguments: { cut: "cut02", take: 50 } })) as { isError?: boolean };
+    assert.equal(bad.isError, true);
+  } finally {
+    await client.close();
+  }
+});
