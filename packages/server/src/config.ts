@@ -9,10 +9,15 @@ export interface Config {
   port: number;
 }
 
-/** Project path: first non-flag CLI arg, then SHOTLOG_PROJECT, then cwd. */
+/**
+ * Project path: first non-flag CLI arg, then SHOTLOG_PROJECT, then cwd.
+ * Relative paths resolve against the folder npm was started from (INIT_CWD),
+ * so `npm run dev:server -- ./my-project` works from the repo root.
+ */
 export function loadConfig(argv: string[] = process.argv.slice(2)): Config {
   const arg = argv.find((a) => !a.startsWith("-"));
-  const project = path.resolve(arg ?? process.env.SHOTLOG_PROJECT ?? process.cwd());
+  const base = process.env.INIT_CWD ?? process.cwd();
+  const project = path.resolve(base, arg ?? process.env.SHOTLOG_PROJECT ?? ".");
   return {
     project,
     dataDir: path.join(project, ".shotlog"),

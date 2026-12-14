@@ -3,7 +3,7 @@
 AI 영상·이미지 작업 중 생성한 모든 결과물을 자동으로 기록하고 비교하는 **Claude Code 플러그인**입니다.
 버전 관리 툴이라기보다는 생성물 **에셋 관리 툴**에 가깝습니다.
 
-> 상태: 스켈레톤만 있음. 기능 구현 전입니다.
+> 상태: 백엔드(자동 기록 저장소·인박스 수집·API) 동작. 웹 UI는 임시 목록.
 > 설계 문서: https://claude.ai/artifact/GtZ8hD7FnE9ALdrQnZ46md
 
 ## 핵심 아이디어
@@ -38,19 +38,102 @@ AI 영상·이미지 작업 중 생성한 모든 결과물을 자동으로 기�
 .claude-plugin/plugin.json   Claude Code 플러그인 매니페스트
 .mcp.json                    MCP 서버 등록
 hooks/hooks.json             생성 자동 기록 훅 (예정)
+fixtures/sample-project      데모·테스트용 샘플 프로젝트
+scripts/                     demo.mjs, make-fixture.mjs
 packages/server              로컬 서버 + MCP (Node, TypeScript)
 packages/web                 웹 뷰어 (React, Vite)
 ```
 
-## 개발
+## 실행
+
+Node 22.5 이상 필요 (`node:sqlite` 사용). 썸네일은 sharp(이미지)와 ffmpeg(영상 첫 프레임, PATH에 있을 때만)로 만듭니다.
 
 ```bash
 npm install
-npm run dev:server   # http://127.0.0.1:7420/api/health
-npm run dev:web      # Vite 개발 서버 (/api 는 로컬 서버로 프록시)
+npm run demo                          # 샘플 프로젝트로 실행 → http://127.0.0.1:7420
+npm run build                         # 서버 + 웹 뷰어 빌드
+npm start -- D:/path/to/project       # 빌드된 서버로 프로젝트 폴더 기록 시작
+npm test                              # 서버 테스트
 ```
+
+개발 모드:
+
+```bash
+npm run dev:server -- D:/path/to/project   # 서버 (tsx watch)
+npm run dev:web                            # Vite 개발 서버 (/api 는 7420으로 프록시)
+```
+
+프로젝트 폴더는 CLI 인자 → `SHOTLOG_PROJECT` → 현재 폴더 순으로 정합니다.
 
 환경 변수:
 
+- `SHOTLOG_PROJECT`: 기록할 프로젝트 폴더
 - `SHOTLOG_HOST` (기본 `127.0.0.1`): Tailscale 등으로 원격 접속하려면 `0.0.0.0` 또는 Tailscale IP
 - `SHOTLOG_PORT` (기본 `7420`)
+
+## 데이터
+
+프로젝트 폴더마다 `<project>/.shotlog/` 가 생깁니다.
+
+```
+.shotlog/shotlog.db          SQLite (asset, run, run_input, run_output, cut, pin)
+.shotlog/thumbs/             썸네일 (sha256 이름)
+.shotlog/inbox/              사이드카 JSON을 넣는 곳 (자동 감시)
+.shotlog/inbox/processed/    처리된 사이드카
+.shotlog/inbox/failed/       실패한 사이드카 + .error.txt
+```
+
+- 파일은 sha256으로 식별합니다. 같은 해시 = 같은 에셋.
+- **depth**: 원본 프레임·캐릭터 시트·그 크롭 = 0, 생성 결과 = 입력 depth 최댓값 + 1, 크롭·수작업 수정은 부모 depth를 물려받음.
+- `ref_image` 단계에서 depth ≥ 1 입력을 쓰면 재투입 경고(`refeed: true`).
+- 핀(cut, stage별 선택본)은 이력을 남기고, 가장 최근 핀이 현재 선택입니다.
+
+### 사이드카 형식
+
+`inbox/` 에 JSON 하나 = 생성 실행(run) 하나. 경로는 프로젝트 루트 기준 상대 경로.
+
+```json
+{
+  "provider": "higgsfield",            // higgsfield | comfyui | local_script | manual
+  "model": "nano-banana-pro",
+  "job_id": "hf-job-0001",             // 같은 provider + job_id 는 한 번만 기록
+  "cut": "cut01",
+  "stage": "ref_image",                // ref_image | video | final
+  "prompt": "@frame girl on a rooftop, @mina face",
+  "negative": "",
+  "settings": { "seed": 1111, "aspect_ratio": "16:9" },
+  "inputs": [
+    { "path": "source/cut01_frame.png", "role": "base_frame", "name": "frame" },
+    { "path": "source/mina_face_crop.png", "role": "character_ref", "name": "mina",
+      "origin": "crop", "parent": "source/mina_sheet.png" },
+    { "media_id": "hf-media-42", "role": "motion_ref" }
+  ],
+  "outputs": [{ "path": "renders/cut01_ref_v1.png" }],
+  "cost": { "amount": 2, "unit": "credits" },
+  "started_at": "2026-12-14T09:00:00Z",
+  "note": "first try",
+  "created_by": "cv"
+}
+```
+
+- 입력은 `path`, `sha256`(이미 기록된 에셋), `media_id`(로컬 파일 없는 원격 참조) 중 하나.
+- `role`: base_frame, character_ref, crop_ref, mask, first_frame, last_frame, motion_ref, style_ref
+- `origin`(처음 보는 입력일 때): source_frame(기본), character_sheet, crop, generated, hand_edit, composite
+- `name` 은 프롬프트의 `@멘션` 이름입니다.
+
+## API
+
+| 메서드 | 경로 | 설명 |
+| --- | --- | --- |
+| GET | `/api/runs?cut=&model=&provider=&stage=&limit=` | 실행 목록 (최신순, 입력·출력·depth·썸네일 URL·refeed) |
+| GET | `/api/runs/:id` | 실행 하나 |
+| PUT | `/api/runs/:id/note` | 비고 수정 `{ "note": "..." }` |
+| GET | `/api/compare?a=&b=` | 프롬프트 단어 diff + 바뀐 설정 키 |
+| GET | `/api/cuts` | 컷 목록 |
+| GET | `/api/pins?cut=&history=1` | 현재 핀 (history=1 이면 전체 이력) |
+| POST | `/api/pins` | 핀 지정 `{ "cut", "stage", "asset_id", "reason" }` |
+| GET | `/api/thumbs/:assetId` | 썸네일 |
+| GET | `/api/files/:assetId` | 원본 파일 (Range 지원) |
+| POST | `/api/ingest` | inbox 즉시 처리 |
+
+웹 뷰어(`packages/web`)는 지금은 API 확인용 임시 목록입니다. 타임라인·콘티북 캔버스 UI는 설계 확정 후 구현합니다.

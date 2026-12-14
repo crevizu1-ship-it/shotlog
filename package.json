@@ -3,10 +3,18 @@
   "private": true,
   "version": "0.0.1",
   "description": "Claude Code plugin: auto-log and compare every AI video/image generation",
-  "workspaces": ["packages/*"],
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
-    "dev:server": "npm run dev -w @shotlog/server",
+    "dev:server": "npm run dev -w @shotlog/server --",
     "dev:web": "npm run dev -w @shotlog/web",
-    "build": "npm run build --workspaces"
+    "build": "npm run build --workspaces",
+    "start": "npm run start -w @shotlog/server --",
+    "test": "npm test -w @shotlog/server",
+    "demo": "node scripts/demo.mjs"
+  },
+  "engines": {
+    "node": ">=22.5"
   }
 }
