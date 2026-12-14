@@ -1,0 +1,201 @@
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { dataPaths, type Config } from "./config.js";
+import type { DB } from "./db.js";
+import { scanInbox } from "./ingest.js";
+import { addPin, compareRuns, getAsset, getRun, listCuts, listPins, listRuns, setNote } from "./query.js";
+import { STAGES } from "./types.js";
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".bmp": "image/bmp",
+  ".avif": "image/avif",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
+  ".mkv": "video/x-matroska",
+  ".ico": "image/x-icon",
+};
+
+/** Built web viewer: packages/web/dist (same relative spot from src/ and dist/). */
+const WEB_DIST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../web/dist");
+
+class HttpError extends Error {
+  constructor(
+    public status: number,
+    msg: string,
+  ) {
+    super(msg);
+  }
+}
+
+function json(res: http.ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > 1_000_000) throw new HttpError(413, "body too large");
+    chunks.push(c as Buffer);
+  }
+  if (!chunks.length) return {};
+  try {
+    const v = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error();
+    return v;
+  } catch {
+    throw new HttpError(400, "body must be a JSON object");
+  }
+}
+
+/** Serve a file with HTTP Range support (needed for video seeking). */
+function sendFile(req: http.IncomingMessage, res: http.ServerResponse, file: string, cache = "no-cache") {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(file);
+    if (!stat.isFile()) throw new Error();
+  } catch {
+    throw new HttpError(404, "file not found");
+  }
+  const type = MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream";
+  const range = req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
+  if (range && (range[1] || range[2])) {
+    let start = range[1] ? Number(range[1]) : stat.size - Number(range[2]);
+    let end = range[1] && range[2] ? Number(range[2]) : stat.size - 1;
+    start = Math.max(0, start);
+    end = Math.min(end, stat.size - 1);
+    if (start > end) {
+      res.writeHead(416, { "content-range": `bytes */${stat.size}` }).end();
+      return;
+    }
+    res.writeHead(206, {
+      "content-type": type,
+      "content-length": end - start + 1,
+      "content-range": `bytes ${start}-${end}/${stat.size}`,
+      "accept-ranges": "bytes",
+      "cache-control": cache,
+    });
+    if (req.method === "HEAD") return void res.end();
+    fs.createReadStream(file, { start, end }).pipe(res);
+    return;
+  }
+  res.writeHead(200, { "content-type": type, "content-length": stat.size, "accept-ranges": "bytes", "cache-control": cache });
+  if (req.method === "HEAD") return void res.end();
+  fs.createReadStream(file).pipe(res);
+}
+
+function intParam(v: string | undefined, name: string): number {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, `${name} must be a positive integer`);
+  return n;
+}
+
+export function createServer(cfg: Config, db: DB) {
+  const paths = dataPaths(cfg);
+
+  async function route(req: http.IncomingMessage, res: http.ServerResponse) {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    const method = req.method ?? "GET";
+    const q = (k: string) => url.searchParams.get(k) ?? undefined;
+
+    if (parts[0] !== "api") return serveWeb(req, res, url.pathname);
+    const [, a, b, c] = parts;
+
+    if (method === "GET" && a === "health") return json(res, 200, { ok: true, name: "shotlog" });
+    if (method === "GET" && a === "project") return json(res, 200, { project: cfg.project, dataDir: cfg.dataDir });
+
+    if (a === "runs") {
+      if (method === "GET" && !b) {
+        const limit = q("limit") ? intParam(q("limit"), "limit") : undefined;
+        return json(res, 200, listRuns(db, { cut: q("cut"), model: q("model"), provider: q("provider"), stage: q("stage"), limit }));
+      }
+      const id = intParam(b, "run id");
+      if (method === "GET" && !c) {
+        const run = getRun(db, id);
+        return run ? json(res, 200, run) : json(res, 404, { error: "run not found" });
+      }
+      if ((method === "PUT" || method === "POST") && c === "note") {
+        const body = await readBody(req);
+        const note = body.note == null || body.note === "" ? null : String(body.note);
+        if (!setNote(db, id, note)) throw new HttpError(404, "run not found");
+        return json(res, 200, getRun(db, id));
+      }
+    }
+
+    if (method === "GET" && a === "compare") {
+      const out = compareRuns(db, intParam(q("a"), "a"), intParam(q("b"), "b"));
+      return out ? json(res, 200, out) : json(res, 404, { error: "run not found" });
+    }
+
+    if (method === "GET" && a === "cuts") return json(res, 200, listCuts(db));
+
+    if (a === "pins") {
+      if (method === "GET") return json(res, 200, listPins(db, { cut: q("cut"), history: q("history") === "1" }));
+      if (method === "POST") {
+        const body = await readBody(req);
+        const cut = typeof body.cut === "string" && body.cut ? body.cut : null;
+        const stage = typeof body.stage === "string" ? body.stage : null;
+        if (!cut) throw new HttpError(400, "cut is required");
+        if (!stage || !STAGES.includes(stage as never)) throw new HttpError(400, `stage must be one of ${STAGES.join(", ")}`);
+        const assetId = intParam(String(body.asset_id), "asset_id");
+        if (!getAsset(db, assetId)) throw new HttpError(404, "asset not found");
+        return json(res, 201, addPin(db, { cut, stage, asset_id: assetId, reason: body.reason == null ? null : String(body.reason) }));
+      }
+    }
+
+    if ((method === "GET" || method === "HEAD") && (a === "thumbs" || a === "files")) {
+      const asset = getAsset(db, intParam(b, "asset id"));
+      if (!asset) throw new HttpError(404, "asset not found");
+      if (a === "thumbs") {
+        if (!asset.thumb) throw new HttpError(404, "no thumbnail");
+        return sendFile(req, res, path.join(paths.thumbs, asset.thumb), "public, max-age=31536000, immutable");
+      }
+      if (!asset.path) throw new HttpError(404, "asset has no local file");
+      return sendFile(req, res, path.resolve(cfg.project, asset.path));
+    }
+
+    if (method === "POST" && a === "ingest") return json(res, 200, await scanInbox(cfg, db));
+
+    throw new HttpError(404, "not found");
+  }
+
+  function serveWeb(req: http.IncomingMessage, res: http.ServerResponse, pathname: string) {
+    if (!fs.existsSync(WEB_DIST)) {
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      res.end("shotlog server is running. Web viewer not built: run `npm run build -w @shotlog/web` (or use `npm run dev:web`).\n");
+      return;
+    }
+    const file = path.resolve(WEB_DIST, "." + pathname);
+    const inside = file.startsWith(WEB_DIST + path.sep) || file === WEB_DIST;
+    if (inside && fs.existsSync(file) && fs.statSync(file).isFile()) return sendFile(req, res, file);
+    return sendFile(req, res, path.join(WEB_DIST, "index.html")); // SPA fallback
+  }
+
+  return http.createServer((req, res) => {
+    route(req, res).catch((e) => {
+      const status = e instanceof HttpError ? e.status : 500;
+      if (status === 500) console.error("[shotlog]", e);
+      if (!res.headersSent) json(res, status, { error: (e as Error).message });
+      else res.end();
+    });
+  });
+}

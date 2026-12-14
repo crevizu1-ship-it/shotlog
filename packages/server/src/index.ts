@@ -1,19 +1,32 @@
-import { createServer } from "node:http";
+import fs from "node:fs";
+import { dataPaths, loadConfig } from "./config.js";
+import { openDb } from "./db.js";
+import { watchInbox } from "./ingest.js";
+import { createServer } from "./server.js";
 
-// Bind host is configurable so the viewer can be reached over Tailscale.
-// Default stays on localhost; set SHOTLOG_HOST=0.0.0.0 (or a Tailscale IP) for remote access.
-const host = process.env.SHOTLOG_HOST ?? "127.0.0.1";
-const port = Number(process.env.SHOTLOG_PORT ?? 7420);
+const cfg = loadConfig();
+if (!fs.existsSync(cfg.project)) {
+  console.error(`[shotlog] project folder does not exist: ${cfg.project}`);
+  process.exit(1);
+}
+const paths = dataPaths(cfg);
+for (const d of [paths.thumbs, paths.inbox, paths.processed, paths.failed]) fs.mkdirSync(d, { recursive: true });
 
-const server = createServer((req, res) => {
-  if (req.url === "/api/health") {
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: true, name: "shotlog" }));
-    return;
-  }
-  res.writeHead(404).end();
+const db = openDb(paths.db);
+const stopWatch = watchInbox(cfg, db);
+const server = createServer(cfg, db);
+
+server.listen(cfg.port, cfg.host, () => {
+  console.log(`[shotlog] project ${cfg.project}`);
+  console.log(`[shotlog] inbox   ${paths.inbox}`);
+  console.log(`[shotlog] server  http://${cfg.host}:${cfg.port}`);
 });
 
-server.listen(port, host, () => {
-  console.log(`shotlog server on http://${host}:${port}`);
-});
+function shutdown() {
+  stopWatch();
+  server.close();
+  db.close();
+  process.exit(0);
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
