@@ -56,11 +56,34 @@ function run(cmd: string, args: string[]): Promise<void> {
   });
 }
 
+function runOut(cmd: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"] });
+    let out = "";
+    p.stdout.on("data", (d) => (out += d));
+    p.on("error", reject);
+    p.on("exit", (code) => (code === 0 ? resolve(out) : reject(new Error(`${cmd} exited ${code}`))));
+  });
+}
+
+/** Video length in seconds via ffprobe; null when ffprobe is missing or fails. */
+export async function videoDuration(abs: string): Promise<number | null> {
+  if (!hasFfmpeg()) return null;
+  try {
+    const out = await runOut("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", abs]);
+    const n = Number.parseFloat(out.trim());
+    return Number.isFinite(n) && n > 0 ? Math.round(n * 1000) / 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface ThumbResult {
   /** File name inside thumbs/ */
   thumb: string | null;
   width: number | null;
   height: number | null;
+  duration_sec: number | null;
 }
 
 const THUMB_SIZE = 320;
@@ -70,7 +93,7 @@ const THUMB_SIZE = 320;
  * unreadable files give a null thumb.
  */
 export async function makeThumb(abs: string, kind: Kind, sha: string, thumbsDir: string): Promise<ThumbResult> {
-  const out: ThumbResult = { thumb: null, width: null, height: null };
+  const out: ThumbResult = { thumb: null, width: null, height: null, duration_sec: null };
   try {
     fs.mkdirSync(thumbsDir, { recursive: true });
     const sharp = await getSharp();
@@ -78,6 +101,7 @@ export async function makeThumb(abs: string, kind: Kind, sha: string, thumbsDir:
     let tmp: string | null = null;
     if (kind === "video") {
       if (!hasFfmpeg()) return out;
+      out.duration_sec = await videoDuration(abs);
       tmp = path.join(thumbsDir, `${sha}.frame.png`);
       await run("ffmpeg", ["-y", "-loglevel", "error", "-i", abs, "-frames:v", "1", tmp]);
       source = tmp;

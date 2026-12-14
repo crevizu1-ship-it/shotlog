@@ -14,6 +14,8 @@ export interface AssetView {
   parent_id: number | null;
   width: number | null;
   height: number | null;
+  /** Video length in seconds (null for images / unknown). */
+  duration_sec: number | null;
   thumbUrl: string | null;
   fileUrl: string | null;
   /** Earliest run that produced this asset, if any. */
@@ -43,6 +45,7 @@ function assetView(a: AssetRow, producedBy: Map<number, number>): AssetView {
     parent_id: a.parent_id,
     width: a.width,
     height: a.height,
+    duration_sec: a.duration_sec ?? null,
     thumbUrl: a.thumb ? `/api/thumbs/${a.id}` : null,
     fileUrl: a.path ? `/api/files/${a.id}` : null,
     producedBy: producedBy.get(a.id) ?? null,
@@ -283,6 +286,15 @@ export interface CutView {
   fixed: Record<string, FixedTake>;
   /** Most recently fixed take of any stage, or null. */
   fixedTake: FixedTake | null;
+  /**
+   * Length for the proportional (Premiere-style) timeline: the fixed video
+   * take's length, else the latest video take's, else the `duration` setting
+   * of the latest video run. null = unknown (UI picks a placeholder width).
+   */
+  duration_sec: number | null;
+  duration_source: "fixed_video" | "latest_video" | "setting" | null;
+  /** Sum of the known durations of the cuts before this one (unknown count as 0). */
+  start_sec: number;
 }
 
 function takeNoOf(db: DB, cut: string, assetId: number): number | null {
@@ -314,8 +326,29 @@ export function listCuts(db: DB): CutView[] {
         fixed[p.stage] = f;
         if (!latest || f.pinned_at > latest.pinned_at) latest = f;
       }
-      return { ...c, fixed, fixedTake: latest };
+      return { ...c, fixed, fixedTake: latest, ...cutDuration(db, c.id, fixed.video?.asset_id ?? null) };
+    })
+    .map((c, i, all) => {
+      const start_sec = all.slice(0, i).reduce((s, x) => s + (x.duration_sec ?? 0), 0);
+      return { ...c, start_sec: Math.round(start_sec * 1000) / 1000 };
     });
+}
+
+function cutDuration(db: DB, cut: string, fixedVideoAsset: number | null): Pick<CutView, "duration_sec" | "duration_source"> {
+  if (fixedVideoAsset != null) {
+    const a = getAsset(db, fixedVideoAsset);
+    if (a?.duration_sec) return { duration_sec: a.duration_sec, duration_source: "fixed_video" };
+  }
+  const latest = db
+    .prepare(
+      `SELECT a.duration_sec, r.settings FROM run_output ro JOIN run r ON r.id = ro.run_id JOIN asset a ON a.id = ro.asset_id
+       WHERE r.cut = ? AND a.kind = 'video' ORDER BY ro.take_no DESC LIMIT 1`,
+    )
+    .get(cut) as { duration_sec: number | null; settings: string | null } | undefined;
+  if (latest?.duration_sec) return { duration_sec: latest.duration_sec, duration_source: "latest_video" };
+  const setting = latest?.settings ? Number((JSON.parse(latest.settings) as { duration?: unknown }).duration) : NaN;
+  if (Number.isFinite(setting) && setting > 0) return { duration_sec: setting, duration_source: "setting" };
+  return { duration_sec: null, duration_source: null };
 }
 
 /** Fix (approve) a take for its cut. Stage defaults to the take's run stage. */

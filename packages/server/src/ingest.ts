@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { dataPaths, type Config } from "./config.js";
 import { now, type DB } from "./db.js";
-import { kindOf, makeThumb, sha256File } from "./media.js";
+import { kindOf, makeThumb, sha256File, videoDuration } from "./media.js";
 import {
   ORIGINS,
   PROVIDERS,
@@ -68,7 +68,7 @@ function getAsset(db: DB, where: string, value: unknown): AssetRow | undefined {
   return db.prepare(`SELECT * FROM asset WHERE ${where} = ?`).get(value as string) as AssetRow | undefined;
 }
 
-function insertAsset(ctx: Ctx, a: Omit<AssetRow, "id" | "thumb" | "width" | "height" | "created_at">): AssetRow {
+function insertAsset(ctx: Ctx, a: Omit<AssetRow, "id" | "thumb" | "width" | "height" | "duration_sec" | "created_at">): AssetRow {
   const r = ctx.db
     .prepare(
       `INSERT INTO asset (sha256, media_id, path, kind, origin, depth, parent_id, created_at)
@@ -233,11 +233,23 @@ export async function ingestSidecar(cfg: Config, db: DB, raw: unknown, sidecarNa
 
 export async function thumbnailAssets(cfg: Config, db: DB, assets: AssetRow[]) {
   const { thumbs } = dataPaths(cfg);
-  const upd = db.prepare("UPDATE asset SET thumb = ?, width = ?, height = ? WHERE id = ?");
+  const upd = db.prepare("UPDATE asset SET thumb = ?, width = ?, height = ?, duration_sec = ? WHERE id = ?");
   for (const a of assets) {
     if (!a.path || !a.sha256) continue;
     const t = await makeThumb(path.resolve(cfg.project, a.path), a.kind, a.sha256, thumbs);
-    upd.run(t.thumb, t.width, t.height, a.id);
+    upd.run(t.thumb, t.width, t.height, t.duration_sec, a.id);
+  }
+}
+
+/** Fill in video lengths for assets logged before duration_sec existed. */
+export async function backfillDurations(cfg: Config, db: DB) {
+  const rows = db
+    .prepare("SELECT id, path FROM asset WHERE kind = 'video' AND path IS NOT NULL AND duration_sec IS NULL")
+    .all() as { id: number; path: string }[];
+  const upd = db.prepare("UPDATE asset SET duration_sec = ? WHERE id = ?");
+  for (const r of rows) {
+    const d = await videoDuration(path.resolve(cfg.project, r.path));
+    if (d != null) upd.run(d, r.id);
   }
 }
 

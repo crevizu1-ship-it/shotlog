@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS asset (
   thumb      TEXT,
   width      INTEGER,
   height     INTEGER,
+  duration_sec REAL,  -- video length (ffprobe); NULL for images or when unknown
   created_at TEXT NOT NULL
 );
 
@@ -99,6 +100,7 @@ CREATE INDEX IF NOT EXISTS annotation_asset ON annotation(asset_id, created_at);
 /** Columns added after the first schema; applied to existing databases. */
 function migrate(db: DatabaseSync) {
   const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
+  if (!cols("asset").includes("duration_sec")) db.exec("ALTER TABLE asset ADD COLUMN duration_sec REAL");
   if (!cols("run_output").includes("take_no")) {
     db.exec("ALTER TABLE run_output ADD COLUMN take_no INTEGER");
     renumberAllTakes(db);

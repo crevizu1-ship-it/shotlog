@@ -86,6 +86,7 @@ npm run dev:web                            # Vite 개발 서버 (/api 는 7420�
 - 파일은 sha256으로 식별합니다. 같은 해시 = 같은 에셋.
 - **depth**: 원본 프레임·캐릭터 시트·그 크롭 = 0, 생성 결과 = 입력 depth 최댓값 + 1, 크롭·수작업 수정은 부모 depth를 물려받음.
 - `ref_image` 단계에서 depth ≥ 1 입력을 쓰면 재투입 경고(`refeed: true`).
+- **영상 길이**: ffprobe로 `duration_sec` 를 기록합니다. 컷 길이 = 확정된 영상 테이크 길이 → 최근 영상 테이크 길이 → 설정의 `duration` 순. 모르면 null.
 - **테이크**: 컷 안의 생성 결과 하나 = 테이크. 컷마다 1, 2, 3… 순서로 번호가 붙습니다(기록된 순서).
 - **확정 테이크**: 컷·단계(stage)별로 하나를 확정(핀)할 수 있고, 이력이 남으며 가장 최근 것이 현재 확정입니다.
 - **프롬프트**: 받은 그대로(힉스필드 `@참조` 포함) 저장합니다. 화면용으로 문장 / 쉼표 구 / `@참조` 토큰으로 나눈 `promptParts` 를 함께 돌려주며, 이어 붙이면 원문과 똑같습니다.
@@ -132,7 +133,7 @@ npm run dev:web                            # Vite 개발 서버 (/api 는 7420�
 | GET | `/api/runs/:id` | 실행 하나 |
 | PUT | `/api/runs/:id/note` | 비고 수정 `{ "note": "..." }` |
 | GET | `/api/compare?a=&b=` | 프롬프트 단어 diff + 바뀐 설정 키 |
-| GET | `/api/cuts` | 컷 목록 (순서대로, 테이크 수, 단계별 확정 테이크 `fixed`, 최근 확정 `fixedTake`) |
+| GET | `/api/cuts` | 컷 목록 (순서대로, 테이크 수, 단계별 확정 테이크 `fixed`, 최근 확정 `fixedTake`, 시간 비례 타임라인용 `duration_sec`·`duration_source`·`start_sec`) |
 | GET | `/api/cuts/:cut/takes` | 컷의 테이크 목록 (테이크 1부터) |
 | GET | `/api/cuts/:cut/takes/:no` | 테이크 하나 (프롬프트 원문 + promptParts, 입력, 주석, 확정 여부) |
 | POST | `/api/cuts/:cut/fixed` | 테이크 확정 `{ "take_no", "stage"?, "reason"? }` |

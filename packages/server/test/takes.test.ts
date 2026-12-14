@@ -68,6 +68,13 @@ test("cuts come in natural order with their fixed take", () => {
   assert.throws(() => setFixed(db, "cut01", 99), /no take 99/);
 });
 
+test("cut durations for the proportional timeline", () => {
+  const [c1, c2] = listCuts(db);
+  assert.equal(getTake(db, "cut01", 4)!.asset.duration_sec, 1);
+  assert.deepEqual([c1.duration_sec, c1.duration_source, c1.start_sec], [1, "fixed_video", 0]);
+  assert.deepEqual([c2.duration_sec, c2.duration_source, c2.start_sec], [null, null, 1]);
+});
+
 test("prompt parts keep the original text exactly", () => {
   const p = "@image1 girl on a rooftop, @Mina face. Wind 1.5x stronger!\n두번째 문장, @캐릭터_2 표정";
   const parts = promptParts(p);

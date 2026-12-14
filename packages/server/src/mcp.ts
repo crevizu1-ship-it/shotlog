@@ -51,6 +51,7 @@ function takeSummary(t: TakeView) {
     seed: t.seed,
     file: t.asset.path,
     depth: t.asset.depth,
+    duration_sec: t.asset.duration_sec,
     refeed: t.refeed,
     fixedFor: t.fixedFor,
     prompt: t.prompt,

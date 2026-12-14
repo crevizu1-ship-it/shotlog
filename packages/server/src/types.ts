@@ -64,6 +64,7 @@ export interface AssetRow {
   thumb: string | null;
   width: number | null;
   height: number | null;
+  duration_sec: number | null;
   created_at: string;
 }
 

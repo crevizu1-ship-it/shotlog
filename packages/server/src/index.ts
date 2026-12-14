@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { dataPaths, loadConfig } from "./config.js";
 import { openDb } from "./db.js";
-import { watchInbox } from "./ingest.js";
+import { backfillDurations, watchInbox } from "./ingest.js";
 import { createServer } from "./server.js";
 
 const cfg = loadConfig();
@@ -13,6 +13,7 @@ const paths = dataPaths(cfg);
 for (const d of [paths.thumbs, paths.inbox, paths.processed, paths.failed]) fs.mkdirSync(d, { recursive: true });
 
 const db = openDb(paths.db);
+void backfillDurations(cfg, db);
 const stopWatch = watchInbox(cfg, db);
 const server = createServer(cfg, db);
 
