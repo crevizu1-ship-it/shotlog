@@ -317,6 +317,8 @@ export interface CutView {
    */
   duration_sec: number | null;
   duration_source: "fixed_video" | "latest_video" | "setting" | null;
+  /** Length of the previously fixed video take when it differs (the cut changed length). */
+  prev_duration_sec: number | null;
   /** Sum of the known durations of the cuts before this one (unknown count as 0). */
   start_sec: number;
 }
@@ -360,10 +362,30 @@ export function listCuts(db: DB): CutView[] {
     });
 }
 
-function cutDuration(db: DB, cut: string, fixedVideoAsset: number | null): Pick<CutView, "duration_sec" | "duration_source"> {
+function cutDuration(
+  db: DB,
+  cut: string,
+  fixedVideoAsset: number | null,
+): Pick<CutView, "duration_sec" | "duration_source" | "prev_duration_sec"> {
   if (fixedVideoAsset != null) {
     const a = getAsset(db, fixedVideoAsset);
-    if (a?.duration_sec) return { duration_sec: a.duration_sec, duration_source: "fixed_video" };
+    if (a?.duration_sec) {
+      // Previous video pin of this cut with a different length, if any.
+      const prev = (
+        db
+          .prepare(
+            `SELECT a.duration_sec FROM pin p JOIN asset a ON a.id = p.asset_id
+             WHERE p.cut = ? AND p.stage = 'video' AND p.asset_id != ? AND a.duration_sec IS NOT NULL
+             ORDER BY p.pinned_at DESC, p.id DESC LIMIT 1`,
+          )
+          .get(cut, fixedVideoAsset) as { duration_sec: number } | undefined
+      )?.duration_sec;
+      return {
+        duration_sec: a.duration_sec,
+        duration_source: "fixed_video",
+        prev_duration_sec: prev != null && Math.abs(prev - a.duration_sec) > 0.01 ? prev : null,
+      };
+    }
   }
   const latest = db
     .prepare(
@@ -371,10 +393,10 @@ function cutDuration(db: DB, cut: string, fixedVideoAsset: number | null): Pick<
        WHERE r.cut = ? AND a.kind = 'video' ORDER BY ro.take_no DESC LIMIT 1`,
     )
     .get(cut) as { duration_sec: number | null; settings: string | null } | undefined;
-  if (latest?.duration_sec) return { duration_sec: latest.duration_sec, duration_source: "latest_video" };
+  if (latest?.duration_sec) return { duration_sec: latest.duration_sec, duration_source: "latest_video", prev_duration_sec: null };
   const setting = latest?.settings ? Number((JSON.parse(latest.settings) as { duration?: unknown }).duration) : NaN;
-  if (Number.isFinite(setting) && setting > 0) return { duration_sec: setting, duration_source: "setting" };
-  return { duration_sec: null, duration_source: null };
+  if (Number.isFinite(setting) && setting > 0) return { duration_sec: setting, duration_source: "setting", prev_duration_sec: null };
+  return { duration_sec: null, duration_source: null, prev_duration_sec: null };
 }
 
 /** Fix (approve) a take for its cut. Stage defaults to the take's run stage. */
