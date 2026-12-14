@@ -1,0 +1,17 @@
+{
+  "provider": "higgsfield",
+  "model": "seedance-2.5",
+  "job_id": "hf-job-0004",
+  "cut": "cut01",
+  "stage": "video",
+  "prompt": "slow push in on @start, hair moving in the wind",
+  "settings": { "seed": 777, "duration": 5, "camera": "push_in" },
+  "inputs": [
+    { "path": "renders/cut01_ref_v2.png", "role": "first_frame", "name": "start" },
+    { "media_id": "hf-media-motion-42", "role": "motion_ref", "name": "motion" }
+  ],
+  "outputs": [{ "path": "renders/cut01_video_v1.mp4" }],
+  "cost": { "amount": 30, "unit": "credits" },
+  "started_at": "2026-12-14T09:20:00Z",
+  "created_by": "cv"
+}

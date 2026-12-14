@@ -1,0 +1,17 @@
+{
+  "provider": "comfyui",
+  "model": "flux1-dev",
+  "job_id": "comfy-prompt-9f1c",
+  "cut": "cut02",
+  "stage": "ref_image",
+  "prompt": "@frame forest path, morning fog, @mina walking away",
+  "negative": "blurry, extra fingers",
+  "settings": { "seed": 42, "steps": 28, "cfg": 3.5, "sampler": "euler", "workflow": "flux_img2img.json" },
+  "inputs": [
+    { "path": "source/cut02_frame.png", "role": "base_frame", "name": "frame" },
+    { "path": "source/mina_sheet.png", "role": "character_ref", "name": "mina", "origin": "character_sheet" }
+  ],
+  "outputs": [{ "path": "renders/cut02_comfy_00001.png" }, { "path": "renders/cut02_comfy_00002.png" }],
+  "started_at": "2026-12-14T09:30:00Z",
+  "created_by": "cv"
+}

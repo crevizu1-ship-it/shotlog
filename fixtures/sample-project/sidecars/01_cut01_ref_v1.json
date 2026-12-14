@@ -1,0 +1,18 @@
+{
+  "provider": "higgsfield",
+  "model": "nano-banana-pro",
+  "job_id": "hf-job-0001",
+  "cut": "cut01",
+  "stage": "ref_image",
+  "prompt": "@frame girl standing on a rooftop at dusk, @mina face, soft rim light, 35mm film still",
+  "settings": { "seed": 1111, "aspect_ratio": "16:9", "resolution": "2k" },
+  "inputs": [
+    { "path": "source/cut01_frame.png", "role": "base_frame", "name": "frame" },
+    { "path": "source/mina_face_crop.png", "role": "character_ref", "name": "mina", "origin": "crop", "parent": "source/mina_sheet.png" }
+  ],
+  "outputs": [{ "path": "renders/cut01_ref_v1.png" }],
+  "cost": { "amount": 2, "unit": "credits" },
+  "started_at": "2026-12-14T09:00:00Z",
+  "note": "first try",
+  "created_by": "cv"
+}

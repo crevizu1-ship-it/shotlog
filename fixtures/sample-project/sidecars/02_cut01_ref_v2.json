@@ -1,0 +1,17 @@
+{
+  "provider": "higgsfield",
+  "model": "nano-banana-pro",
+  "job_id": "hf-job-0002",
+  "cut": "cut01",
+  "stage": "ref_image",
+  "prompt": "@frame girl standing on a windy rooftop at night, @mina face, neon rim light, anamorphic 35mm film still",
+  "settings": { "seed": 2222, "aspect_ratio": "16:9", "resolution": "4k" },
+  "inputs": [
+    { "path": "source/cut01_frame.png", "role": "base_frame", "name": "frame" },
+    { "path": "source/mina_face_crop.png", "role": "character_ref", "name": "mina", "origin": "crop", "parent": "source/mina_sheet.png" }
+  ],
+  "outputs": [{ "path": "renders/cut01_ref_v2.png" }],
+  "cost": { "amount": 4, "unit": "credits" },
+  "started_at": "2026-12-14T09:05:00Z",
+  "created_by": "cv"
+}

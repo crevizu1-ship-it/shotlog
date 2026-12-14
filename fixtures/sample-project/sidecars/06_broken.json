@@ -1,0 +1,4 @@
+{
+  "provider": "midjourney",
+  "outputs": [{ "path": "renders/does_not_exist.png" }]
+}
