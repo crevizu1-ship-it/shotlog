@@ -1,0 +1,5 @@
+{
+  "name": "shotlog",
+  "version": "0.0.1",
+  "description": "Auto-log every AI video/image generation into .shotlog and compare versions in a local web viewer"
+}

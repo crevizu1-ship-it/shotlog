@@ -1,0 +1,12 @@
+{
+  "name": "shotlog",
+  "private": true,
+  "version": "0.0.1",
+  "description": "Claude Code plugin: auto-log and compare every AI video/image generation",
+  "workspaces": ["packages/*"],
+  "scripts": {
+    "dev:server": "npm run dev -w @shotlog/server",
+    "dev:web": "npm run dev -w @shotlog/web",
+    "build": "npm run build --workspaces"
+  }
+}
