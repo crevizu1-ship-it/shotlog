@@ -70,6 +70,8 @@ test("cuts come in natural order with their fixed take", () => {
 
 test("cut durations for the proportional timeline", () => {
   const [c1, c2] = listCuts(db);
+  assert.deepEqual([c1.takes, c1.attempts, c1.last_take], [4, 4, 4]);
+  assert.deepEqual([c2.takes, c2.attempts, c2.last_take], [2, 1, 2]);
   assert.equal(getTake(db, "cut01", 4)!.asset.duration_sec, 1);
   assert.deepEqual([c1.duration_sec, c1.duration_source, c1.start_sec], [1, "fixed_video", 0]);
   assert.deepEqual([c2.duration_sec, c2.duration_source, c2.start_sec], [null, null, 1]);

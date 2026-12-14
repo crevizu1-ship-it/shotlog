@@ -135,7 +135,7 @@ npm run dev:web                            # Vite 개발 서버 (/api 는 7420�
 | GET | `/api/runs/:id` | 실행 하나 |
 | PUT | `/api/runs/:id/note` | 비고 수정 `{ "note": "..." }` |
 | GET | `/api/compare?a=&b=` | 프롬프트 단어 diff + 바뀐 설정 키 |
-| GET | `/api/cuts` | 컷 목록 (순서대로, 테이크 수, 단계별 확정 테이크 `fixed`, 최근 확정 `fixedTake`, 시간 비례 타임라인용 `duration_sec`·`duration_source`·`start_sec`) |
+| GET | `/api/cuts` | 컷 목록 (순서대로, 테이크 수 `takes`·시도 횟수 `attempts`·마지막 테이크 번호 `last_take`, 단계별 확정 테이크 `fixed`, 최근 확정 `fixedTake`, 시간 비례 타임라인용 `duration_sec`·`duration_source`·`start_sec`) |
 | GET | `/api/cuts/:cut/takes` | 컷의 테이크 목록 (테이크 1부터) |
 | GET | `/api/cuts/:cut/takes/:no` | 테이크 하나 (프롬프트 원문 + promptParts, 입력, 주석, 확정 여부) |
 | POST | `/api/cuts/:cut/fixed` | 테이크 확정 `{ "take_no", "stage"?, "reason"? }` |

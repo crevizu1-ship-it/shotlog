@@ -300,7 +300,12 @@ export interface CutView {
   id: string;
   title: string | null;
   created_at: string;
+  /** Number of takes (outputs) in the cut. */
   takes: number;
+  /** Number of generation attempts (runs) in the cut; a run with several outputs counts once. */
+  attempts: number;
+  /** Highest take number (the badge shown on the shot box, e.g. "T7"). */
+  last_take: number | null;
   /** Current fixed take per stage. */
   fixed: Record<string, FixedTake>;
   /** Most recently fixed take of any stage, or null. */
@@ -330,10 +335,12 @@ export function listCuts(db: DB): CutView[] {
   const cuts = db
     .prepare(
       `SELECT c.id, c.title, c.created_at,
-              (SELECT COUNT(*) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = c.id) AS takes
+              (SELECT COUNT(*) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = c.id) AS takes,
+              (SELECT COUNT(*) FROM run r WHERE r.cut = c.id) AS attempts,
+              (SELECT MAX(ro.take_no) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = c.id) AS last_take
        FROM cut c`,
     )
-    .all() as { id: string; title: string | null; created_at: string; takes: number }[];
+    .all() as { id: string; title: string | null; created_at: string; takes: number; attempts: number; last_take: number | null }[];
   const pins = listPins(db);
   return cuts
     .sort((a, b) => naturalCompare(a.id, b.id))
