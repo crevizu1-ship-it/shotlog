@@ -11,7 +11,8 @@ import { dataPaths, type Config } from "./config.js";
 import { openDb, type DB } from "./db.js";
 import { writeAndIngest } from "./ingest.js";
 import { checkInputs } from "./inspect.js";
-import { addAnnotation, getAsset, getTake, listCuts, listTakes, setFixed, type TakeView } from "./query.js";
+import { addMember, createGroup, GROUP_KINDS, removeMember, updateGroup } from "./groups.js";
+import { addAnnotation, getAsset, getGroupView, getTake, listCuts, listGroups, listTakes, setFixed, type TakeView } from "./query.js";
 import { ORIGINS, PROVIDERS, ROLES, STAGES } from "./types.js";
 
 const open = new Map<string, { cfg: Config; db: DB }>();
@@ -49,6 +50,7 @@ function takeSummary(t: TakeView) {
     provider: t.provider,
     model: t.model,
     seed: t.seed,
+    bundles: t.groups.map((g) => g.name),
     file: t.asset.path,
     depth: t.asset.depth,
     duration_sec: t.asset.duration_sec,
@@ -83,10 +85,11 @@ server.registerTool(
       inputs: z
         .array(
           z.object({
+            group: z.string().optional().describe("Reference bundle name: attaches all its members (see list_groups)"),
             path: z.string().optional(),
             sha256: z.string().optional(),
             media_id: z.string().optional(),
-            role: z.enum(ROLES),
+            role: z.enum(ROLES).optional().describe("Required for files; for a bundle defaults by its kind"),
             name: z.string().optional().describe("@mention name used in the prompt"),
             origin: z.enum(ORIGINS).optional(),
             parent: z.string().optional().describe("For crop/hand_edit: the file it was made from"),
@@ -195,6 +198,89 @@ server.registerTool(
   wrap(({ project: p, paths }) => {
     const { cfg, db } = project(p);
     return checkInputs(cfg, db, paths);
+  }),
+);
+
+const boxShape = {
+  x: z.number().optional(),
+  y: z.number().optional(),
+  w: z.number().positive().optional(),
+  h: z.number().positive().optional(),
+};
+
+server.registerTool(
+  "list_groups",
+  {
+    description:
+      "List reference bundles (characters, backgrounds, props) with their member files and how many runs used them. Use a bundle in log_run with inputs: [{ group: name }].",
+    inputSchema: { project: projectArg },
+  },
+  wrap(({ project: p }) =>
+    listGroups(project(p).db).map((g) => ({
+      id: g.id,
+      name: g.name,
+      kind: g.kind,
+      box: { x: g.x, y: g.y, w: g.w, h: g.h },
+      runs: g.runs,
+      members: g.members.map((m) => ({ asset_id: m.id, path: m.path, label: m.label, depth: m.depth })),
+    })),
+  ),
+);
+
+server.registerTool(
+  "create_group",
+  {
+    description: "Create a reference bundle (a node box on the canvas), e.g. a character with its sheet and face crops.",
+    inputSchema: { project: projectArg, name: z.string().min(1), kind: z.enum(GROUP_KINDS).optional(), ...boxShape },
+  },
+  wrap(({ project: p, ...g }) => {
+    const { db } = project(p);
+    return getGroupView(db, createGroup(db, g).id);
+  }),
+);
+
+server.registerTool(
+  "update_group",
+  {
+    description: "Rename a bundle, change its kind, or move/resize its box on the canvas.",
+    inputSchema: { project: projectArg, group: z.string().describe("Bundle name or id"), name: z.string().optional(), kind: z.enum(GROUP_KINDS).optional(), ...boxShape },
+  },
+  wrap(({ project: p, group, ...patch }) => {
+    const { db } = project(p);
+    return getGroupView(db, updateGroup(db, group, patch).id);
+  }),
+);
+
+server.registerTool(
+  "add_group_member",
+  {
+    description: "Add a file (path relative to the project) or a known asset to a bundle. Label is the name shown for it, e.g. 'front', 'face crop'.",
+    inputSchema: {
+      project: projectArg,
+      group: z.string().describe("Bundle name or id"),
+      path: z.string().optional(),
+      asset_id: z.number().int().positive().optional(),
+      label: z.string().optional(),
+      order: z.number().int().min(0).optional(),
+    },
+  },
+  wrap(async ({ project: p, group, ...m }) => {
+    const { cfg, db } = project(p);
+    await addMember(cfg, db, group, m);
+    return getGroupView(db, group);
+  }),
+);
+
+server.registerTool(
+  "remove_group_member",
+  {
+    description: "Remove a file from a bundle. Runs that already used the bundle keep the files they used.",
+    inputSchema: { project: projectArg, group: z.string(), path: z.string().optional(), asset_id: z.number().int().positive().optional() },
+  },
+  wrap(async ({ project: p, group, ...m }) => {
+    const { cfg, db } = project(p);
+    await removeMember(cfg, db, group, m);
+    return getGroupView(db, group);
   }),
 );
 

@@ -90,6 +90,7 @@ npm run dev:web                            # Vite 개발 서버 (/api 는 7420�
 - **테이크**: 컷 안의 생성 결과 하나 = 테이크. 컷마다 1, 2, 3… 순서로 번호가 붙습니다(기록된 순서).
 - **확정 테이크**: 컷·단계(stage)별로 하나를 확정(핀)할 수 있고, 이력이 남으며 가장 최근 것이 현재 확정입니다.
 - **프롬프트**: 받은 그대로(힉스필드 `@참조` 포함) 저장합니다. 화면용으로 문장 / 쉼표 구 / `@참조` 토큰으로 나눈 `promptParts` 를 함께 돌려주며, 이어 붙이면 원문과 똑같습니다.
+- **레퍼런스 묶음(노드)**: 캐릭터·배경·소품처럼 늘 같이 붙는 파일들을 이름 붙은 묶음으로 둡니다 (kind: character, background, prop, other). 캔버스 위 박스 위치·크기(x, y, w, h)를 저장합니다. 사이드카 입력에 `{ "group": "캐릭터 C" }` 를 쓰면 그 시점의 멤버 전체가 입력으로 들어가고, 실행에는 어떤 묶음을 썼는지(`groups`)가 남습니다. 나중에 묶음을 고쳐도 이미 기록된 실행의 입력은 바뀌지 않습니다.
 - **주석(annotation)**: 테이크(에셋)에 붙는 비고(note)와 펜슬 마킹(markup, 0~1 정규화 좌표 스트로크). 영상은 `time_sec` 로 특정 시점에 붙입니다. 원본 파일은 건드리지 않습니다. 작성자는 `user` 또는 `claude`.
 
 ### 사이드카 형식
@@ -120,7 +121,8 @@ npm run dev:web                            # Vite 개발 서버 (/api 는 7420�
 }
 ```
 
-- 입력은 `path`, `sha256`(이미 기록된 에셋), `media_id`(로컬 파일 없는 원격 참조) 중 하나.
+- 입력은 `path`, `sha256`(이미 기록된 에셋), `media_id`(로컬 파일 없는 원격 참조), `group`(레퍼런스 묶음 이름) 중 하나.
+- 묶음 입력의 `role` 은 생략 가능 (character → character_ref, 그 외 → style_ref).
 - `role`: base_frame, character_ref, crop_ref, mask, first_frame, last_frame, motion_ref, style_ref
 - `origin`(처음 보는 입력일 때): source_frame(기본), character_sheet, crop, generated, hand_edit, composite
 - `name` 은 프롬프트의 `@멘션` 이름입니다.
@@ -140,6 +142,12 @@ npm run dev:web                            # Vite 개발 서버 (/api 는 7420�
 | GET | `/api/assets/:id/annotations` | 주석 목록 |
 | POST | `/api/assets/:id/annotations` | 주석 추가 `{ "kind": "note"\|"markup", "text", "strokes", "time_sec", "author" }` |
 | DELETE | `/api/annotations/:id` | 주석 삭제 |
+| GET | `/api/groups` | 레퍼런스 묶음 목록 (멤버, 사용한 실행 수, 박스 위치) |
+| POST | `/api/groups` | 묶음 만들기 `{ "name", "kind", "x", "y", "w", "h" }` |
+| GET | `/api/groups/:idOrName` | 묶음 하나 |
+| PATCH | `/api/groups/:idOrName` | 이름·종류 변경, 박스 이동·크기 |
+| POST | `/api/groups/:idOrName/members` | 멤버 추가 `{ "path" \| "asset_id", "label", "order" }` |
+| DELETE | `/api/groups/:idOrName/members/:assetId` | 멤버 빼기 |
 | POST | `/api/check-inputs` | 입력으로 쓸 파일들의 depth·재투입 경고 `{ "paths": [...] }` |
 | GET | `/api/pins?cut=&history=1` | 현재 핀 (history=1 이면 전체 이력) |
 | POST | `/api/pins` | 핀 지정 `{ "cut", "stage", "asset_id", "reason" }` |
@@ -161,6 +169,8 @@ npm run dev:web                            # Vite 개발 서버 (/api 는 7420�
 | `get_take(cut, take)` | 테이크 상세 |
 | `add_note(cut, take \| asset_id, text, time_sec?, strokes?)` | 비고(왜 실패했는지 등) 또는 마킹 추가. 기본 작성자 claude |
 | `set_fixed(cut, take, stage?, reason?)` | 테이크 확정 |
+| `list_groups` / `create_group` / `update_group` | 레퍼런스 묶음 목록·만들기·수정(이름, 종류, 박스 위치) |
+| `add_group_member` / `remove_group_member` | 묶음에 파일 넣기·빼기 |
 | `check_inputs(paths)` | 생성 전에 입력 파일의 depth 확인, 재투입 경고 |
 
 웹 뷰어(`packages/web`)는 지금은 API 확인용 임시 목록입니다. 타임라인·콘티북 캔버스 UI는 설계 확정 후 구현합니다.

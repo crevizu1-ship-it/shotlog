@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS run_input (
   role     TEXT NOT NULL CHECK (role IN ('base_frame','character_ref','crop_ref','mask','first_frame','last_frame','motion_ref','style_ref')),
   ord      INTEGER NOT NULL,
   mention  TEXT,
+  -- Set when this input came from a reference bundle (members are frozen per run).
+  group_id INTEGER REFERENCES ref_group(id),
   PRIMARY KEY (run_id, ord)
 );
 CREATE INDEX IF NOT EXISTS run_input_asset ON run_input(asset_id);
@@ -83,6 +85,36 @@ CREATE TABLE IF NOT EXISTS pin (
 );
 CREATE INDEX IF NOT EXISTS pin_cut_stage ON pin(cut, stage, pinned_at);
 
+-- Reference bundles: characters / backgrounds / props kept together as a node box on the canvas.
+CREATE TABLE IF NOT EXISTS ref_group (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE,
+  kind       TEXT NOT NULL CHECK (kind IN ('character','background','prop','other')),
+  x          REAL,
+  y          REAL,
+  w          REAL,
+  h          REAL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ref_group_member (
+  group_id INTEGER NOT NULL REFERENCES ref_group(id) ON DELETE CASCADE,
+  asset_id INTEGER NOT NULL REFERENCES asset(id),
+  ord      INTEGER NOT NULL,
+  label    TEXT,
+  PRIMARY KEY (group_id, asset_id)
+);
+
+-- Which bundles a run used (its members are expanded into run_input with group_id).
+CREATE TABLE IF NOT EXISTS run_group (
+  run_id   INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+  group_id INTEGER NOT NULL REFERENCES ref_group(id),
+  ord      INTEGER NOT NULL,
+  mention  TEXT,
+  PRIMARY KEY (run_id, group_id)
+);
+
 -- Notes and pencil markup on an asset. Originals are never modified.
 CREATE TABLE IF NOT EXISTS annotation (
   id         INTEGER PRIMARY KEY,
@@ -100,6 +132,7 @@ CREATE INDEX IF NOT EXISTS annotation_asset ON annotation(asset_id, created_at);
 /** Columns added after the first schema; applied to existing databases. */
 function migrate(db: DatabaseSync) {
   const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
+  if (!cols("run_input").includes("group_id")) db.exec("ALTER TABLE run_input ADD COLUMN group_id INTEGER REFERENCES ref_group(id)");
   if (!cols("asset").includes("duration_sec")) db.exec("ALTER TABLE asset ADD COLUMN duration_sec REAL");
   if (!cols("run_output").includes("take_no")) {
     db.exec("ALTER TABLE run_output ADD COLUMN take_no INTEGER");

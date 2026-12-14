@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { dataPaths, type Config } from "./config.js";
 import { now, type DB } from "./db.js";
+import { DEFAULT_ROLE, findGroup, groupMembers } from "./groups.js";
 import { kindOf, makeThumb, sha256File, videoDuration } from "./media.js";
 import {
   ORIGINS,
@@ -36,8 +37,9 @@ export function validateSidecar(raw: unknown): Sidecar {
   ((s.inputs as unknown[]) ?? []).forEach((v, i) => {
     const inp = v as SidecarInput;
     if (!inp || typeof inp !== "object") fail(`inputs[${i}] must be an object`);
-    if (!inp.path && !inp.sha256 && !inp.media_id) fail(`inputs[${i}] needs path, sha256 or media_id`);
-    if (!ROLES.includes(inp.role)) fail(`inputs[${i}].role must be one of ${ROLES.join(", ")}`);
+    if (!inp.path && !inp.sha256 && !inp.media_id && !inp.group) fail(`inputs[${i}] needs path, sha256, media_id or group`);
+    if (inp.group != null && typeof inp.group !== "string" && typeof inp.group !== "number") fail(`inputs[${i}].group must be a bundle name`);
+    if (!(inp.group != null && inp.role == null) && !ROLES.includes(inp.role)) fail(`inputs[${i}].role must be one of ${ROLES.join(", ")}`);
     if (inp.origin != null && !ORIGINS.includes(inp.origin)) fail(`inputs[${i}].origin must be one of ${ORIGINS.join(", ")}`);
   });
   if (s.settings != null && (typeof s.settings !== "object" || Array.isArray(s.settings))) fail("settings must be an object");
@@ -163,9 +165,21 @@ export async function ingestSidecar(cfg: Config, db: DB, raw: unknown, sidecarNa
   db.exec("BEGIN");
   let runId: number;
   try {
-    const inputs: AssetRow[] = [];
-    for (const [i, inp] of (s.inputs ?? []).entries()) inputs.push(resolveInput(ctx, inp, i));
-    const outDepth = inputs.reduce((m, a) => Math.max(m, a.depth), 0) + 1;
+    // Each sidecar input becomes one run_input row; a bundle input expands to its members.
+    const rows: { asset: AssetRow; role: string; mention: string | null; group_id: number | null }[] = [];
+    const usedGroups: { group_id: number; mention: string | null }[] = [];
+    for (const [i, inp] of (s.inputs ?? []).entries()) {
+      if (inp.group != null) {
+        const g = findGroup(db, inp.group);
+        if (!g) fail(`inputs[${i}]: no reference bundle "${inp.group}"`);
+        const members = groupMembers(db, g.id);
+        if (!members.length) fail(`inputs[${i}]: bundle "${g.name}" has no members`);
+        if (usedGroups.some((u) => u.group_id === g.id)) continue;
+        usedGroups.push({ group_id: g.id, mention: inp.name ?? null });
+        for (const m of members) rows.push({ asset: m, role: inp.role ?? DEFAULT_ROLE[g.kind], mention: m.label, group_id: g.id });
+      } else rows.push({ asset: resolveInput(ctx, inp, i), role: inp.role, mention: inp.name ?? null, group_id: null });
+    }
+    const outDepth = rows.reduce((m, r) => Math.max(m, r.asset.depth), 0) + 1;
 
     if (s.cut) db.prepare("INSERT OR IGNORE INTO cut (id, created_at) VALUES (?, ?)").run(s.cut, now());
     const seed = s.settings?.seed;
@@ -197,8 +211,10 @@ export async function ingestSidecar(cfg: Config, db: DB, raw: unknown, sidecarNa
       );
     runId = Number(r.lastInsertRowid);
 
-    const insIn = db.prepare("INSERT INTO run_input (run_id, asset_id, role, ord, mention) VALUES (?, ?, ?, ?, ?)");
-    (s.inputs ?? []).forEach((inp, i) => insIn.run(runId, inputs[i].id, inp.role, i, inp.name ?? null));
+    const insIn = db.prepare("INSERT INTO run_input (run_id, asset_id, role, ord, mention, group_id) VALUES (?, ?, ?, ?, ?, ?)");
+    rows.forEach((r, i) => insIn.run(runId, r.asset.id, r.role, i, r.mention, r.group_id));
+    const insGroup = db.prepare("INSERT INTO run_group (run_id, group_id, ord, mention) VALUES (?, ?, ?, ?)");
+    usedGroups.forEach((g, i) => insGroup.run(runId, g.group_id, i, g.mention));
 
     // Takes are numbered per cut in ingest order (1, 2, 3...).
     const lastTake = s.cut

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { dataPaths, type Config } from "./config.js";
 import type { DB } from "./db.js";
 import { scanInbox } from "./ingest.js";
+import { addMember, createGroup, GroupError, removeMember, updateGroup } from "./groups.js";
 import { checkInputs } from "./inspect.js";
 import {
   addAnnotation,
@@ -12,10 +13,12 @@ import {
   compareRuns,
   deleteAnnotation,
   getAsset,
+  getGroupView,
   getRun,
   getTake,
   listAnnotations,
   listCuts,
+  listGroups,
   listPins,
   listRuns,
   listTakes,
@@ -211,6 +214,43 @@ export function createServer(cfg: Config, db: DB) {
     if (method === "DELETE" && a === "annotations") {
       if (!deleteAnnotation(db, intParam(b, "annotation id"))) throw new HttpError(404, "annotation not found");
       return json(res, 200, { ok: true });
+    }
+
+    if (a === "groups") {
+      try {
+        if (method === "GET" && !b) return json(res, 200, listGroups(db));
+        if (method === "POST" && !b) {
+          const body = await readBody(req);
+          const g = createGroup(db, body as Parameters<typeof createGroup>[1]);
+          return json(res, 201, getGroupView(db, g.id));
+        }
+        if (method === "GET" && !c) {
+          const g = getGroupView(db, b);
+          return g ? json(res, 200, g) : json(res, 404, { error: "bundle not found" });
+        }
+        if ((method === "PATCH" || method === "PUT") && !c) {
+          const body = await readBody(req);
+          const g = updateGroup(db, b, body as Parameters<typeof updateGroup>[2]);
+          return json(res, 200, getGroupView(db, g.id));
+        }
+        if (method === "POST" && c === "members") {
+          const body = await readBody(req);
+          await addMember(cfg, db, b, {
+            path: typeof body.path === "string" ? body.path : undefined,
+            asset_id: body.asset_id == null ? undefined : Number(body.asset_id),
+            label: body.label == null ? undefined : String(body.label),
+            order: body.order == null ? undefined : Number(body.order),
+          });
+          return json(res, 200, getGroupView(db, b));
+        }
+        if (method === "DELETE" && c === "members") {
+          await removeMember(cfg, db, b, { asset_id: intParam(parts[4], "asset id") });
+          return json(res, 200, getGroupView(db, b));
+        }
+      } catch (e) {
+        if (e instanceof GroupError) throw new HttpError(/^no bundle|not found/.test(e.message) ? 404 : 400, e.message);
+        throw e;
+      }
     }
 
     if (method === "POST" && a === "check-inputs") {

@@ -1,5 +1,6 @@
 import { now, type DB } from "./db.js";
 import { diffSettings, diffWords } from "./diff.js";
+import { findGroup, groupMembers, groupUsage, listGroupRows, type GroupRow } from "./groups.js";
 import { promptParts, type PromptParts } from "./prompt.js";
 import type { AssetRow, RunRow } from "./types.js";
 
@@ -26,11 +27,24 @@ export interface RunView extends Omit<RunRow, "settings"> {
   settings: Record<string, unknown> | null;
   /** Display split of the prompt; `prompt` itself stays exactly as received. */
   promptParts: PromptParts;
-  inputs: (AssetView & { role: string; order: number; mention: string | null })[];
+  /** Inputs as used; bundle members carry group_id (frozen at run time). */
+  inputs: (AssetView & { role: string; order: number; mention: string | null; group_id: number | null })[];
+  /** Reference bundles this run used (show as one node chip each). */
+  groups: { id: number; name: string; kind: string; mention: string | null }[];
   outputs: (AssetView & { index: number; take_no: number | null })[];
   maxInputDepth: number;
   /** Stage ref_image fed with something that is itself generated (depth >= 1). */
   refeed: boolean;
+}
+
+function producedByMap(db: DB): Map<number, number> {
+  const m = new Map<number, number>();
+  for (const row of db.prepare("SELECT asset_id, MIN(run_id) AS run_id FROM run_output GROUP BY asset_id").all() as {
+    asset_id: number;
+    run_id: number;
+  }[])
+    m.set(row.asset_id, row.run_id);
+  return m;
 }
 
 function assetView(a: AssetRow, producedBy: Map<number, number>): AssetView {
@@ -89,19 +103,20 @@ function attach(db: DB, runs: RunRow[]): RunView[] {
   if (!runs.length) return [];
   const ids = runs.map((r) => r.id);
   const ph = ids.map(() => "?").join(",");
-  const producedBy = new Map<number, number>();
-  for (const row of db.prepare("SELECT asset_id, MIN(run_id) AS run_id FROM run_output GROUP BY asset_id").all() as {
-    asset_id: number;
-    run_id: number;
-  }[])
-    producedBy.set(row.asset_id, row.run_id);
+  const producedBy = producedByMap(db);
 
   const ins = db
     .prepare(
-      `SELECT ri.run_id, ri.role, ri.ord, ri.mention, a.* FROM run_input ri JOIN asset a ON a.id = ri.asset_id
+      `SELECT ri.run_id, ri.role, ri.ord, ri.mention, ri.group_id, a.* FROM run_input ri JOIN asset a ON a.id = ri.asset_id
        WHERE ri.run_id IN (${ph}) ORDER BY ri.ord`,
     )
-    .all(...ids) as unknown as (AssetRow & { run_id: number; role: string; ord: number; mention: string | null })[];
+    .all(...ids) as unknown as (AssetRow & { run_id: number; role: string; ord: number; mention: string | null; group_id: number | null })[];
+  const grps = db
+    .prepare(
+      `SELECT rg.run_id, rg.mention, g.id, g.name, g.kind FROM run_group rg JOIN ref_group g ON g.id = rg.group_id
+       WHERE rg.run_id IN (${ph}) ORDER BY rg.ord`,
+    )
+    .all(...ids) as { run_id: number; mention: string | null; id: number; name: string; kind: string }[];
   const outs = db
     .prepare(
       `SELECT ro.run_id, ro.idx, ro.take_no, a.* FROM run_output ro JOIN asset a ON a.id = ro.asset_id
@@ -112,7 +127,8 @@ function attach(db: DB, runs: RunRow[]): RunView[] {
   return runs.map((r) => {
     const inputs = ins
       .filter((i) => i.run_id === r.id)
-      .map((i) => ({ ...assetView(i, producedBy), role: i.role, order: i.ord, mention: i.mention }));
+      .map((i) => ({ ...assetView(i, producedBy), role: i.role, order: i.ord, mention: i.mention, group_id: i.group_id }));
+    const groups = grps.filter((g) => g.run_id === r.id).map(({ id, name, kind, mention }) => ({ id, name, kind, mention }));
     const outputs = outs.filter((o) => o.run_id === r.id).map((o) => ({ ...assetView(o, producedBy), index: o.idx, take_no: o.take_no }));
     const maxInputDepth = inputs.reduce((m, a) => Math.max(m, a.depth), 0);
     return {
@@ -120,6 +136,7 @@ function attach(db: DB, runs: RunRow[]): RunView[] {
       settings: r.settings ? (JSON.parse(r.settings) as Record<string, unknown>) : null,
       promptParts: promptParts(r.prompt),
       inputs,
+      groups,
       outputs,
       maxInputDepth,
       refeed: r.stage === "ref_image" && maxInputDepth >= 1,
@@ -210,6 +227,7 @@ export interface TakeView {
   refeed: boolean;
   asset: AssetView;
   inputs: RunView["inputs"];
+  groups: RunView["groups"];
   /** Stages for which this take is the current fixed (approved) one. */
   fixedFor: string[];
   annotations: AnnotationView[];
@@ -247,6 +265,7 @@ function takesFromRuns(db: DB, cut: string, runs: RunView[]): TakeView[] {
         refeed: r.refeed,
         asset,
         inputs: r.inputs,
+        groups: r.groups,
         fixedFor: pins.filter((p) => p.asset_id === asset.id).map((p) => p.stage),
         annotations: listAnnotations(db, asset.id),
       });
@@ -436,4 +455,31 @@ export function addAnnotation(
 
 export function deleteAnnotation(db: DB, id: number): boolean {
   return db.prepare("DELETE FROM annotation WHERE id = ?").run(id).changes > 0;
+}
+
+// ---------------------------------------------------------------- reference bundles
+
+export interface GroupView extends GroupRow {
+  members: (AssetView & { order: number; label: string | null })[];
+  /** Number of runs that used this bundle. */
+  runs: number;
+}
+
+export function groupView(db: DB, g: GroupRow, usage = groupUsage(db), producedBy = producedByMap(db)): GroupView {
+  return {
+    ...g,
+    members: groupMembers(db, g.id).map((m) => ({ ...assetView(m, producedBy), order: m.ord, label: m.label })),
+    runs: usage.get(g.id) ?? 0,
+  };
+}
+
+export function listGroups(db: DB): GroupView[] {
+  const usage = groupUsage(db);
+  const producedBy = producedByMap(db);
+  return listGroupRows(db).map((g) => groupView(db, g, usage, producedBy));
+}
+
+export function getGroupView(db: DB, ref: string | number): GroupView | null {
+  const g = findGroup(db, ref);
+  return g ? groupView(db, g) : null;
 }

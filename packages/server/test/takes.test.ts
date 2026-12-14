@@ -137,7 +137,20 @@ test("MCP server over stdio: log_run, list_takes, add_note, set_fixed", async ()
   await client.connect(transport);
   try {
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-    assert.deepEqual(tools, ["add_note", "check_inputs", "get_take", "list_cuts", "list_takes", "log_run", "set_fixed"]);
+    assert.deepEqual(tools, [
+      "add_group_member",
+      "add_note",
+      "check_inputs",
+      "create_group",
+      "get_take",
+      "list_cuts",
+      "list_groups",
+      "list_takes",
+      "log_run",
+      "remove_group_member",
+      "set_fixed",
+      "update_group",
+    ]);
 
     const call = async (name: string, args: Record<string, unknown>) => {
       const r = (await client.callTool({ name, arguments: args })) as { content: { text: string }[]; isError?: boolean };
@@ -167,6 +180,20 @@ test("MCP server over stdio: log_run, list_takes, add_note, set_fixed", async ()
     assert.equal(cuts.find((c: { id: string }) => c.id === "cut02").fixedTake.take_no, 2);
     const take = await call("get_take", { cut: "cut02", take: 1 });
     assert.equal(take.annotations[0].text, "안개가 너무 진함");
+    await call("create_group", { name: "캐릭터 C", kind: "character", x: 10, y: 20, w: 200, h: 150 });
+    const g = await call("add_group_member", { group: "캐릭터 C", path: "source/mina_sheet.png", label: "sheet" });
+    assert.equal(g.members.length, 1);
+    const viaGroup = await call("log_run", {
+      provider: "higgsfield",
+      cut: "cut03",
+      stage: "ref_image",
+      prompt: "@C smiling",
+      inputs: [{ group: "캐릭터 C", name: "C" }],
+      outputs: [{ path: "renders/cut01_ref_v1.png" }],
+    });
+    assert.deepEqual(viaGroup.takes, [1]);
+    const t = await call("list_takes", { cut: "cut03" });
+    assert.deepEqual(t[0].bundles, ["캐릭터 C"]);
     const bad = (await client.callTool({ name: "get_take", arguments: { cut: "cut02", take: 50 } })) as { isError?: boolean };
     assert.equal(bad.isError, true);
   } finally {

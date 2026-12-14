@@ -40,9 +40,12 @@ export interface Sidecar {
 }
 
 export interface SidecarInput {
+  /** Reference bundle name (or id): expands to the bundle's members. */
+  group?: string;
   path?: string;
   sha256?: string;
   media_id?: string;
+  /** Required except for bundle inputs (default by bundle kind). */
   role: Role;
   /** Name used for @mentions in the prompt. */
   name?: string;
