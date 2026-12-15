@@ -41,6 +41,12 @@ export function registerProject(name: string, folder: string) {
 
 export class NotActivated extends Error {}
 
+/** A folder set up for shotlog: has .shotlog/ (but not the registry's own folder in the home dir). */
+function isSetUp(root: string) {
+  const data = path.join(root, ".shotlog");
+  return fs.existsSync(data) && !same(data, path.dirname(registryFile()));
+}
+
 const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
 /**
@@ -54,14 +60,14 @@ export function resolveProject(p?: string): string {
     const byName = Object.entries(reg).find(([n]) => n.toLowerCase() === arg.toLowerCase());
     if (byName) return path.resolve(byName[1]);
     const root = path.resolve(arg);
-    const known = Object.values(reg).some((f) => same(f, root)) || fs.existsSync(path.join(root, ".shotlog"));
+    const known = Object.values(reg).some((f) => same(f, root)) || isSetUp(root);
     if (fs.existsSync(root) && known) return root;
     throw new NotActivated(
       `shotlog is not activated for "${arg}". Registered projects: ${Object.keys(reg).join(", ") || "none"}. Ask the user before calling register_project.`,
     );
   }
   if (process.env.SHOTLOG_PROJECT) return path.resolve(process.env.SHOTLOG_PROJECT);
-  if (fs.existsSync(path.join(process.cwd(), ".shotlog"))) return process.cwd();
+  if (isSetUp(process.cwd())) return process.cwd();
   throw new NotActivated(
     "shotlog is not activated for this project: pass `project` (a registered name). Nothing was recorded.",
   );

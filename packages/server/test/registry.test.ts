@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -13,13 +14,14 @@ test("MCP is opt-in per project: unregistered calls write nothing, registered na
   const proj = path.join(base, "proj");
   fs.mkdirSync(proj);
   fs.writeFileSync(path.join(proj, "a.png"), "x");
-  const registry = path.join(base, "home", "projects.json");
+  fs.mkdirSync(path.join(base, "home", ".shotlog"), { recursive: true });
+  const registry = path.join(base, "home", ".shotlog", "projects.json");
   const env = { ...(process.env as Record<string, string>), SHOTLOG_REGISTRY: registry };
   delete env.SHOTLOG_PROJECT;
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: ["--disable-warning=ExperimentalWarning", "--import", "tsx", path.join(SERVER_DIR, "src/mcp.ts")],
-    cwd: SERVER_DIR, // has no .shotlog/: not activated
+    args: ["--disable-warning=ExperimentalWarning", "--import", pathToFileURL(path.join(SERVER_DIR, "../../node_modules/tsx/dist/esm/index.mjs")).href, path.join(SERVER_DIR, "src/mcp.ts")],
+    cwd: path.join(base, "home"), // only the registry's own .shotlog/: not activated
     env,
     stderr: "ignore",
   });
@@ -38,7 +40,7 @@ test("MCP is opt-in per project: unregistered calls write nothing, registered na
     assert.match(named.content[0].text, /not activated/);
     const byPath = await call("list_cuts", { project: proj });
     assert.match(byPath.content[0].text, /not activated/);
-    assert.equal(fs.existsSync(path.join(SERVER_DIR, ".shotlog")), false);
+    assert.deepEqual(fs.readdirSync(path.join(base, "home", ".shotlog")), []);
     assert.equal(fs.existsSync(path.join(proj, ".shotlog")), false);
 
     const reg = JSON.parse((await call("register_project", { name: "ai_idol", folder: proj })).content[0].text);
