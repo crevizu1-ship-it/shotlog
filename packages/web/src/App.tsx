@@ -4,7 +4,7 @@ import { Canvas, type CanvasHandle, type View } from "./components/Canvas";
 import { Compare } from "./components/Compare";
 import { CutClip } from "./components/CutClip";
 import { CutPanel, type PickMode } from "./components/CutPanel";
-import { AssetPanel } from "./components/AssetPanel";
+import { AssetArea } from "./components/AssetPanel";
 import { Ruler } from "./components/Ruler";
 import { usePersisted } from "./hooks";
 import { CLIP_TOTAL_H, layoutClips, TAKES_Y, totalSeconds, type TimelineMode } from "./layout";
@@ -154,6 +154,7 @@ export function App() {
       return n;
     });
   const jumpGroup = (id: number) => {
+    canvas.current?.centerOn(`group-${id}`);
     setHlGroup(id);
     setTimeout(() => setHlGroup((h) => (h === id ? null : h)), 2500);
   };
@@ -195,8 +196,6 @@ export function App() {
         </div>
       </header>
       {error && <div className="error">서버에 연결할 수 없습니다: {error}</div>}
-      <div className="workspace">
-      <AssetPanel groups={data?.groups ?? []} highlight={hlGroup} />
       <Canvas
         ref={canvas}
         view={view}
@@ -208,6 +207,7 @@ export function App() {
           mode === "time" && layout.length ? <Ruler view={view} layout={layout} pxPerSec={pps} total={total} estimated={estimated} /> : null
         }
       >
+        <AssetArea groups={data?.groups ?? []} highlight={hlGroup} top={0} />
         <div className="timeline" style={{ height: CLIP_TOTAL_H, width: layout.length ? layout[layout.length - 1].x + layout[layout.length - 1].w : 400 }}>
           {layout.map((item) => (
             <CutClip key={item.cut.id} item={item} mode={mode} pxPerSec={pps} expanded={expanded.includes(item.cut.id)} onToggle={() => toggleCut(item.cut.id)} />
@@ -247,7 +247,6 @@ export function App() {
           </div>
         )}
       </Canvas>
-      </div>
       {selected.size > 0 && (
         <div className="float-compare">
           <button type="button" className="btn ghost" onClick={() => setSelected(new Map())}>

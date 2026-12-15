@@ -534,15 +534,43 @@ export function deleteAnnotation(db: DB, id: number): boolean {
 // ---------------------------------------------------------------- reference bundles
 
 export interface GroupView extends GroupRow {
-  members: (AssetView & { order: number; label: string | null })[];
+  members: (AssetView & { order: number; label: string | null; sources: SourceNode[] })[];
   /** Number of runs that used this bundle. */
   runs: number;
+}
+
+/** What an asset was made from: the inputs of the run that produced it, followed back up to `depth` steps. */
+export interface SourceNode {
+  asset: AssetView;
+  role: string;
+  run_id: number | null;
+  sources: SourceNode[];
+}
+
+export function assetSources(db: DB, assetId: number, producedBy = producedByMap(db), depth = 4, seen = new Set<number>()): SourceNode[] {
+  if (depth <= 0 || seen.has(assetId)) return [];
+  seen.add(assetId);
+  const p = producedBy.get(assetId);
+  if (!p) {
+    // Not made by a recorded run: a derived file (crop, edit) still points at the file it came from.
+    const parent = db.prepare(`SELECT p.* FROM asset a JOIN asset p ON p.id = a.parent_id WHERE a.id = ?`).get(assetId) as AssetRow | undefined;
+    return parent ? [{ asset: assetView(parent, producedBy), role: "parent", run_id: null, sources: assetSources(db, parent.id, producedBy, depth - 1, seen) }] : [];
+  }
+  const rows = db
+    .prepare(`SELECT a.*, i.role FROM run_input i JOIN asset a ON a.id = i.asset_id WHERE i.run_id = ? ORDER BY i.rowid`)
+    .all(p.run_id) as unknown as (AssetRow & { role: string })[];
+  return rows.map((a) => ({
+    asset: assetView(a, producedBy),
+    role: a.role,
+    run_id: p.run_id,
+    sources: assetSources(db, a.id, producedBy, depth - 1, seen),
+  }));
 }
 
 export function groupView(db: DB, g: GroupRow, usage = groupUsage(db), producedBy = producedByMap(db)): GroupView {
   return {
     ...g,
-    members: groupMembers(db, g.id).map((m) => ({ ...assetView(m, producedBy), order: m.ord, label: m.label })),
+    members: groupMembers(db, g.id).map((m) => ({ ...assetView(m, producedBy), order: m.ord, label: m.label, sources: assetSources(db, m.id, producedBy) })),
     runs: usage.get(g.id) ?? 0,
   };
 }

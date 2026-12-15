@@ -106,8 +106,15 @@ export interface Group {
   y: number | null;
   w: number | null;
   h: number | null;
-  members: (Asset & { order: number; label: string | null })[];
+  members: (Asset & { order: number; label: string | null; sources: SourceNode[] })[];
   runs: number;
+}
+
+export interface SourceNode {
+  asset: Asset;
+  role: string;
+  run_id: number | null;
+  sources: SourceNode[];
 }
 
 export interface RunLite {

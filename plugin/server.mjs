@@ -1176,10 +1176,26 @@ function addAnnotation(db2, a) {
 function deleteAnnotation(db2, id) {
   return db2.prepare("DELETE FROM annotation WHERE id = ?").run(id).changes > 0;
 }
+function assetSources(db2, assetId, producedBy = producedByMap(db2), depth = 4, seen = /* @__PURE__ */ new Set()) {
+  if (depth <= 0 || seen.has(assetId)) return [];
+  seen.add(assetId);
+  const p = producedBy.get(assetId);
+  if (!p) {
+    const parent = db2.prepare(`SELECT p.* FROM asset a JOIN asset p ON p.id = a.parent_id WHERE a.id = ?`).get(assetId);
+    return parent ? [{ asset: assetView(parent, producedBy), role: "parent", run_id: null, sources: assetSources(db2, parent.id, producedBy, depth - 1, seen) }] : [];
+  }
+  const rows = db2.prepare(`SELECT a.*, i.role FROM run_input i JOIN asset a ON a.id = i.asset_id WHERE i.run_id = ? ORDER BY i.rowid`).all(p.run_id);
+  return rows.map((a) => ({
+    asset: assetView(a, producedBy),
+    role: a.role,
+    run_id: p.run_id,
+    sources: assetSources(db2, a.id, producedBy, depth - 1, seen)
+  }));
+}
 function groupView(db2, g, usage = groupUsage(db2), producedBy = producedByMap(db2)) {
   return {
     ...g,
-    members: groupMembers(db2, g.id).map((m) => ({ ...assetView(m, producedBy), order: m.ord, label: m.label })),
+    members: groupMembers(db2, g.id).map((m) => ({ ...assetView(m, producedBy), order: m.ord, label: m.label, sources: assetSources(db2, m.id, producedBy) })),
     runs: usage.get(g.id) ?? 0
   };
 }

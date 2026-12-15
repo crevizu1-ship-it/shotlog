@@ -37706,10 +37706,26 @@ function addAnnotation(db, a) {
   const r = db.prepare("INSERT INTO annotation (asset_id, kind, text, strokes, time_sec, author, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(a.asset_id, kind, text, strokes ? JSON.stringify(strokes) : null, a.time_sec ?? null, author, now());
   return annotationView(db.prepare("SELECT * FROM annotation WHERE id = ?").get(Number(r.lastInsertRowid)));
 }
+function assetSources(db, assetId, producedBy = producedByMap(db), depth = 4, seen = /* @__PURE__ */ new Set()) {
+  if (depth <= 0 || seen.has(assetId)) return [];
+  seen.add(assetId);
+  const p = producedBy.get(assetId);
+  if (!p) {
+    const parent = db.prepare(`SELECT p.* FROM asset a JOIN asset p ON p.id = a.parent_id WHERE a.id = ?`).get(assetId);
+    return parent ? [{ asset: assetView(parent, producedBy), role: "parent", run_id: null, sources: assetSources(db, parent.id, producedBy, depth - 1, seen) }] : [];
+  }
+  const rows = db.prepare(`SELECT a.*, i.role FROM run_input i JOIN asset a ON a.id = i.asset_id WHERE i.run_id = ? ORDER BY i.rowid`).all(p.run_id);
+  return rows.map((a) => ({
+    asset: assetView(a, producedBy),
+    role: a.role,
+    run_id: p.run_id,
+    sources: assetSources(db, a.id, producedBy, depth - 1, seen)
+  }));
+}
 function groupView(db, g, usage = groupUsage(db), producedBy = producedByMap(db)) {
   return {
     ...g,
-    members: groupMembers(db, g.id).map((m) => ({ ...assetView(m, producedBy), order: m.ord, label: m.label })),
+    members: groupMembers(db, g.id).map((m) => ({ ...assetView(m, producedBy), order: m.ord, label: m.label, sources: assetSources(db, m.id, producedBy) })),
     runs: usage.get(g.id) ?? 0
   };
 }

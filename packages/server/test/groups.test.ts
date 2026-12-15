@@ -95,3 +95,19 @@ test("bad bundle inputs fail the whole sidecar", async () => {
     /role/,
   );
 });
+
+test("a bundle member shows the files it was made from", async () => {
+  // renders/cut01_ref_v1.png was made from 미나's sheet on 옥상's frame (test above); put it in a bundle.
+  createGroup(db, { name: "미나 완성", kind: "character" });
+  await addMember(cfg, db, "미나 완성", { path: "renders/cut01_ref_v1.png" });
+  const m = getGroupView(db, "미나 완성")!.members[0];
+  assert.deepEqual(
+    m.sources.map((s) => [s.role, s.asset.path?.split("/").pop(), s.sources.length]),
+    [
+      ["character_ref", "mina_sheet.png", 0],
+      ["character_ref", "mina_face_crop.png", 0],
+      ["base_frame", "cut01_frame.png", 0],
+    ],
+  );
+  assert.deepEqual(getGroupView(db, "옥상")!.members[0].sources, []);
+});
