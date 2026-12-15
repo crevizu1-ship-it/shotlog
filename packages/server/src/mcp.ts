@@ -1,6 +1,8 @@
 // shotlog MCP server (stdio). Registered by the plugin's .mcp.json so any
 // Claude Code session can log generations, read takes and write notes.
-// Project folder: the tool's `project` argument, else SHOTLOG_PROJECT, else cwd.
+// Opt-in per project (see registry.ts): the tool's `project` argument (a
+// registered name or folder), else SHOTLOG_PROJECT, else the current folder if
+// it has .shotlog/. Anything else returns "not activated" and writes nothing.
 // stdout carries the MCP protocol: all logging goes to stderr.
 import fs from "node:fs";
 import path from "node:path";
@@ -14,11 +16,12 @@ import { checkInputs } from "./inspect.js";
 import { addMember, createGroup, GROUP_KINDS, removeMember, updateGroup } from "./groups.js";
 import { addAnnotation, getAsset, getGroupView, getTake, listCuts, listGroups, listTakes, setFixed, type TakeView } from "./query.js";
 import { ORIGINS, PROVIDERS, ROLES, STAGES } from "./types.js";
+import { NotActivated, readRegistry, registerProject, registryFile, resolveProject } from "./registry.js";
 
 const open = new Map<string, { cfg: Config; db: DB }>();
 
 function project(p?: string) {
-  const root = path.resolve(p ?? process.env.SHOTLOG_PROJECT ?? process.cwd());
+  const root = resolveProject(p);
   let hit = open.get(root);
   if (!hit) {
     if (!fs.existsSync(root)) throw new Error(`project folder does not exist: ${root}`);
@@ -30,7 +33,10 @@ function project(p?: string) {
 }
 
 const ok = (v: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(v, null, 2) }] });
-const err = (e: unknown) => ({ content: [{ type: "text" as const, text: `Error: ${(e as Error).message}` }], isError: true });
+const err = (e: unknown) =>
+  e instanceof NotActivated
+    ? { content: [{ type: "text" as const, text: e.message }] }
+    : { content: [{ type: "text" as const, text: `Error: ${(e as Error).message}` }], isError: true };
 
 function wrap<A>(fn: (a: A) => unknown | Promise<unknown>) {
   return async (a: A) => {
@@ -63,7 +69,14 @@ function takeSummary(t: TakeView) {
   };
 }
 
-const projectArg = z.string().optional().describe("Project folder (absolute). Defaults to SHOTLOG_PROJECT or the current folder.");
+const projectArg = z
+  .string()
+  .optional()
+  .describe("shotlog project: a registered name (see list_projects) or its folder. Omit only in a folder where shotlog is set up.");
+
+/** Every tool says when not to use it: shotlog is opt-in per project. */
+const OPT_IN =
+  "Use only when the current project's instructions (or the user) name a shotlog project, and pass that name as `project`; otherwise do not call. ";
 
 const server = new McpServer({ name: "shotlog", version: "0.0.1" });
 
@@ -71,7 +84,7 @@ server.registerTool(
   "log_run",
   {
     description:
-      "Record one AI generation (image or video) in shotlog. Paths are relative to the project folder. Keep the prompt exactly as sent to the generator, including @refs. Outputs become new takes of the cut.",
+      OPT_IN + "Record one AI generation (image or video) in shotlog. Paths are relative to the project folder. Keep the prompt exactly as sent to the generator, including @refs. Outputs become new takes of the cut.",
     inputSchema: {
       project: projectArg,
       provider: z.enum(PROVIDERS),
@@ -115,14 +128,14 @@ server.registerTool(
 
 server.registerTool(
   "list_cuts",
-  { description: "List cuts in order with their take counts and fixed (approved) takes.", inputSchema: { project: projectArg } },
+  { description: OPT_IN + "List cuts in order with their take counts and fixed (approved) takes.", inputSchema: { project: projectArg } },
   wrap(({ project: p }) => listCuts(project(p).db)),
 );
 
 server.registerTool(
   "list_takes",
   {
-    description: "List the takes of one cut (take 1 first) with model, prompt, depth, notes and fixed status.",
+    description: OPT_IN + "List the takes of one cut (take 1 first) with model, prompt, depth, notes and fixed status.",
     inputSchema: { project: projectArg, cut: z.string() },
   },
   wrap(({ project: p, cut }) => listTakes(project(p).db, cut).map(takeSummary)),
@@ -131,7 +144,7 @@ server.registerTool(
 server.registerTool(
   "get_take",
   {
-    description: "Full detail of one take: prompt (original and split into parts), settings, inputs with depth, annotations.",
+    description: OPT_IN + "Full detail of one take: prompt (original and split into parts), settings, inputs with depth, annotations.",
     inputSchema: { project: projectArg, cut: z.string(), take: z.number().int().positive() },
   },
   wrap(({ project: p, cut, take }) => {
@@ -146,7 +159,7 @@ server.registerTool(
   "add_note",
   {
     description:
-      "Add a note (비고) to a take, e.g. why it failed, written from what the user said. Use time_sec for a moment in a video. Pass strokes (normalized 0..1 points) to add pencil markup instead. Never modifies the original file.",
+      OPT_IN + "Add a note (비고) to a take, e.g. why it failed, written from what the user said. Use time_sec for a moment in a video. Pass strokes (normalized 0..1 points) to add pencil markup instead. Never modifies the original file.",
     inputSchema: {
       project: projectArg,
       cut: z.string().optional(),
@@ -176,7 +189,7 @@ server.registerTool(
 server.registerTool(
   "set_fixed",
   {
-    description: "Mark a take as the fixed (approved) take of its cut. Earlier choices are kept as history.",
+    description: OPT_IN + "Mark a take as the fixed (approved) take of its cut. Earlier choices are kept as history.",
     inputSchema: {
       project: projectArg,
       cut: z.string(),
@@ -192,7 +205,7 @@ server.registerTool(
   "check_inputs",
   {
     description:
-      "Before generating, check files you plan to use as inputs: their depth (0 = original), whether they were generated, and a re-feed warning for depth >= 1.",
+      OPT_IN + "Before generating, check files you plan to use as inputs: their depth (0 = original), whether they were generated, and a re-feed warning for depth >= 1.",
     inputSchema: { project: projectArg, paths: z.array(z.string()).min(1) },
   },
   wrap(({ project: p, paths }) => {
@@ -212,7 +225,7 @@ server.registerTool(
   "list_groups",
   {
     description:
-      "List reference bundles (characters, backgrounds, props) with their member files and how many runs used them. Use a bundle in log_run with inputs: [{ group: name }].",
+      OPT_IN + "List reference bundles (characters, backgrounds, props) with their member files and how many runs used them. Use a bundle in log_run with inputs: [{ group: name }].",
     inputSchema: { project: projectArg },
   },
   wrap(({ project: p }) =>
@@ -230,7 +243,7 @@ server.registerTool(
 server.registerTool(
   "create_group",
   {
-    description: "Create a reference bundle (a node box on the canvas), e.g. a character with its sheet and face crops.",
+    description: OPT_IN + "Create a reference bundle (a node box on the canvas), e.g. a character with its sheet and face crops.",
     inputSchema: { project: projectArg, name: z.string().min(1), kind: z.enum(GROUP_KINDS).optional(), ...boxShape },
   },
   wrap(({ project: p, ...g }) => {
@@ -242,7 +255,7 @@ server.registerTool(
 server.registerTool(
   "update_group",
   {
-    description: "Rename a bundle, change its kind, or move/resize its box on the canvas.",
+    description: OPT_IN + "Rename a bundle, change its kind, or move/resize its box on the canvas.",
     inputSchema: { project: projectArg, group: z.string().describe("Bundle name or id"), name: z.string().optional(), kind: z.enum(GROUP_KINDS).optional(), ...boxShape },
   },
   wrap(({ project: p, group, ...patch }) => {
@@ -254,7 +267,7 @@ server.registerTool(
 server.registerTool(
   "add_group_member",
   {
-    description: "Add a file (path relative to the project) or a known asset to a bundle. Label is the name shown for it, e.g. 'front', 'face crop'.",
+    description: OPT_IN + "Add a file (path relative to the project) or a known asset to a bundle. Label is the name shown for it, e.g. 'front', 'face crop'.",
     inputSchema: {
       project: projectArg,
       group: z.string().describe("Bundle name or id"),
@@ -274,7 +287,7 @@ server.registerTool(
 server.registerTool(
   "remove_group_member",
   {
-    description: "Remove a file from a bundle. Runs that already used the bundle keep the files they used.",
+    description: OPT_IN + "Remove a file from a bundle. Runs that already used the bundle keep the files they used.",
     inputSchema: { project: projectArg, group: z.string(), path: z.string().optional(), asset_id: z.number().int().positive().optional() },
   },
   wrap(async ({ project: p, group, ...m }) => {
@@ -285,4 +298,26 @@ server.registerTool(
 );
 
 await server.connect(new StdioServerTransport());
-console.error(`[shotlog] MCP server ready (default project ${path.resolve(process.env.SHOTLOG_PROJECT ?? process.cwd())})`);
+server.registerTool(
+  "list_projects",
+  {
+    description:
+      "List the projects where shotlog is switched on (name -> folder). Use to find the name to pass as `project` when the current project's instructions mention shotlog.",
+    inputSchema: {},
+  },
+  wrap(() => ({ registry: registryFile(), projects: readRegistry() })),
+);
+
+server.registerTool(
+  "register_project",
+  {
+    description:
+      "Switch shotlog on for a project folder under a name. Call only when the user asks to activate shotlog for a project; never on your own.",
+    inputSchema: { name: z.string().min(1), folder: z.string().min(1).describe("Absolute folder path") },
+  },
+  wrap(({ name, folder }) => registerProject(name, folder)),
+);
+
+console.error(
+  `[shotlog] MCP server ready (${process.env.SHOTLOG_PROJECT ? `project ${path.resolve(process.env.SHOTLOG_PROJECT)}` : `registry ${registryFile()}`})`,
+);

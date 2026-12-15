@@ -180,3 +180,11 @@ npm run dev:web                            # Vite 개발 서버 (/api 는 7420�
 - `shotlog.bat` 더블클릭 → 프로젝트 폴더 경로를 묻고(폴더를 창에 끌어다 놓아도 됨) 화면을 엽니다. 폴더를 bat 위에 끌어다 놓거나 `shotlog.bat "D:\경로\프로젝트"` 로도 됩니다. 처음엔 설치·빌드를 자동으로 합니다. 창을 닫으면 꺼집니다.
 - 프로젝트별 포트는 7420부터 비어 있는 것을 씁니다. 같은 프로젝트가 이미 떠 있으면 브라우저만 엽니다.
 - `install-project.bat "D:\경로\프로젝트"` → 그 폴더에 `shotlog.bat`(그 폴더 화면 열기), `.mcp.json`의 `shotlog` 서버(다른 서버 설정은 유지, 바꾸기 전 `.bak-` 백업), `.shotlog/` 를 만듭니다. 그 폴더에서 Claude Code를 새로 열고 MCP 서버 사용을 한 번 허용하면 shotlog 도구가 생깁니다.
+
+## 프로젝트별로 켜기 (Claude 데스크톱 앱 등)
+
+shotlog MCP 도구는 켜 둔 프로젝트에서만 동작합니다. 등록된 프로젝트 이름(또는 `.shotlog/` 가 있는 폴더, 또는 `SHOTLOG_PROJECT`)이 없으면 아무것도 기록하지 않고 "not activated"만 돌려줍니다.
+- 등록부: `%USERPROFILE%\.shotlog\projects.json` (`{"projects": {"ai_idol": "D:/..."}}`)
+- 도구: `list_projects`, `register_project(name, folder)` (사용자가 켜 달라고 할 때만)
+- 데스크톱 앱처럼 MCP 서버가 앱 전체에 하나인 곳에서는, 그 프로젝트의 지침에 "shotlog 프로젝트: ai_idol" 처럼 적어 두면 Claude가 그 이름을 `project` 로 넘깁니다. 지침에 없는 프로젝트에서는 도구를 부르지 않습니다.
+
