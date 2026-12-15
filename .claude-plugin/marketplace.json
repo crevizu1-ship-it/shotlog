@@ -1,0 +1,12 @@
+{
+  "name": "shotlog",
+  "owner": { "name": "crevizu" },
+  "metadata": { "description": "shotlog: AI 생성 기록·버전 비교 도구" },
+  "plugins": [
+    {
+      "name": "shotlog",
+      "source": "./",
+      "description": "AI 영상·이미지 생성 기록과 버전 비교 (켜 둔 프로젝트에서만 동작)"
+    }
+  ]
+}

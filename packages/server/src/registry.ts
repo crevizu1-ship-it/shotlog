@@ -1,5 +1,5 @@
 // Project registry: which folders have shotlog switched on, by name.
-// %USERPROFILE%\.shotlog\projects.json  { "projects": { "ai_idol": "D:/..." } }
+// %USERPROFILE%\.shotlog\projects.json  { "projects": { "my_video": "D:/projects/my_video" } }
 // SHOTLOG_REGISTRY overrides the file (tests).
 //
 // shotlog is opt-in per project: the MCP server only reads or writes a folder

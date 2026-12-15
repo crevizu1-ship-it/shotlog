@@ -16,6 +16,7 @@ import { checkInputs } from "./inspect.js";
 import { addMember, createGroup, GROUP_KINDS, removeMember, updateGroup } from "./groups.js";
 import { addAnnotation, getAsset, getGroupView, getTake, listCuts, listGroups, listTakes, setFixed, type TakeView } from "./query.js";
 import { ORIGINS, PROVIDERS, ROLES, STAGES } from "./types.js";
+import { openBrowser, startViewer } from "./viewer.js";
 import { NotActivated, readRegistry, registerProject, registryFile, resolveProject } from "./registry.js";
 
 const open = new Map<string, { cfg: Config; db: DB }>();
@@ -298,6 +299,22 @@ server.registerTool(
 );
 
 await server.connect(new StdioServerTransport());
+server.registerTool(
+  "open_viewer",
+  {
+    description:
+      OPT_IN +
+      "Start (or reuse) the local web viewer for the project and open it in the browser. Returns the URL. The viewer keeps running in the background.",
+    inputSchema: { project: projectArg, open: z.boolean().optional().describe("Open the browser (default true)") },
+  },
+  wrap(async ({ project: p, open: o }) => {
+    const { cfg } = project(p);
+    const v = await startViewer(cfg.project);
+    if (o !== false) openBrowser(v.url);
+    return { ...v, project: cfg.project };
+  }),
+);
+
 server.registerTool(
   "list_projects",
   {

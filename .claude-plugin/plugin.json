@@ -1,5 +1,8 @@
 {
   "name": "shotlog",
-  "version": "0.0.1",
-  "description": "Auto-log every AI video/image generation into .shotlog and compare versions in a local web viewer"
+  "version": "0.1.0",
+  "description": "AI 영상·이미지 생성 기록과 버전 비교. 생성할 때마다 모델·프롬프트·입력·결과를 기록하고, 컷별 테이크·픽스·메모를 타임라인 화면에서 봅니다. 켜 둔 프로젝트에서만 동작합니다.",
+  "author": { "name": "crevizu" },
+  "repository": "https://github.com/crevizu1-ship-it/shotlog",
+  "keywords": ["video", "image", "generation", "version control", "higgsfield", "comfyui"]
 }

@@ -150,6 +150,7 @@ test("MCP server over stdio: log_run, list_takes, add_note, set_fixed", async ()
       "list_projects",
       "list_takes",
       "log_run",
+      "open_viewer",
       "register_project",
       "remove_group_member",
       "set_fixed",

@@ -43,13 +43,13 @@ test("MCP is opt-in per project: unregistered calls write nothing, registered na
     assert.deepEqual(fs.readdirSync(path.join(base, "home", ".shotlog")), []);
     assert.equal(fs.existsSync(path.join(proj, ".shotlog")), false);
 
-    const reg = JSON.parse((await call("register_project", { name: "ai_idol", folder: proj })).content[0].text);
-    assert.equal(reg.name, "ai_idol");
+    const reg = JSON.parse((await call("register_project", { name: "my_video", folder: proj })).content[0].text);
+    assert.equal(reg.name, "my_video");
     assert.ok(fs.existsSync(path.join(proj, ".shotlog")));
     const list = JSON.parse((await call("list_projects", {})).content[0].text);
-    assert.deepEqual(Object.keys(list.projects), ["ai_idol"]);
+    assert.deepEqual(Object.keys(list.projects), ["my_video"]);
 
-    const logged = await call("log_run", { provider: "manual", cut: "cut01", outputs: [{ path: "a.png" }], project: "AI_IDOL" });
+    const logged = await call("log_run", { provider: "manual", cut: "cut01", outputs: [{ path: "a.png" }], project: "MY_VIDEO" });
     assert.ok(!logged.isError, logged.content[0].text);
     assert.deepEqual(JSON.parse(logged.content[0].text).takes, [1]);
     const cuts = JSON.parse((await call("list_cuts", { project: proj })).content[0].text);

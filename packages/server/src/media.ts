@@ -31,7 +31,7 @@ async function getSharp(): Promise<Sharp | null> {
     try {
       sharpMod = (await import("sharp")).default as unknown as Sharp;
     } catch {
-      console.warn("[shotlog] sharp not available: image thumbnails disabled");
+      console.warn("[shotlog] sharp not available: thumbnails via ffmpeg if it is on PATH");
       sharpMod = null;
     }
   }
@@ -107,6 +107,20 @@ export async function makeThumb(abs: string, kind: Kind, sha: string, thumbsDir:
       source = tmp;
     }
     try {
+      if (!sharp && hasFfmpeg()) {
+        // No sharp (e.g. the zero-install plugin bundle): scale with ffmpeg.
+        const dims = await runOut("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", source]).catch(() => "");
+        const m = /(\d+)x(\d+)/.exec(dims);
+        if (m) {
+          out.width = Number(m[1]);
+          out.height = Number(m[2]);
+        }
+        const name = `${sha}.jpg`;
+        const scale = `scale='min(${THUMB_SIZE},iw)':'min(${THUMB_SIZE},ih)':force_original_aspect_ratio=decrease`;
+        await run("ffmpeg", ["-y", "-loglevel", "error", "-i", source, "-frames:v", "1", "-vf", scale, "-q:v", "4", path.join(thumbsDir, name)]);
+        out.thumb = name;
+        return out;
+      }
       if (!sharp) {
         // Video frame can still serve as a (full size) thumb without sharp.
         if (tmp) {

@@ -1,0 +1,1431 @@
+import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);
+
+// packages/server/src/index.ts
+import fs7 from "node:fs";
+
+// packages/server/src/config.ts
+import path from "node:path";
+function loadConfig(argv = process.argv.slice(2)) {
+  const arg = argv.find((a) => !a.startsWith("-"));
+  const base = process.env.INIT_CWD ?? process.cwd();
+  const project = path.resolve(base, arg ?? process.env.SHOTLOG_PROJECT ?? ".");
+  return {
+    project,
+    dataDir: path.join(project, ".shotlog"),
+    host: process.env.SHOTLOG_HOST ?? "127.0.0.1",
+    port: Number(process.env.SHOTLOG_PORT ?? 7420)
+  };
+}
+function dataPaths(cfg2) {
+  const inbox = path.join(cfg2.dataDir, "inbox");
+  return {
+    db: path.join(cfg2.dataDir, "shotlog.db"),
+    thumbs: path.join(cfg2.dataDir, "thumbs"),
+    inbox,
+    processed: path.join(inbox, "processed"),
+    failed: path.join(inbox, "failed")
+  };
+}
+
+// packages/server/src/db.ts
+import fs from "node:fs";
+import path2 from "node:path";
+import { DatabaseSync } from "node:sqlite";
+var SCHEMA = `
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
+
+CREATE TABLE IF NOT EXISTS asset (
+  id         INTEGER PRIMARY KEY,
+  sha256     TEXT UNIQUE,
+  media_id   TEXT UNIQUE,
+  path       TEXT,
+  kind       TEXT NOT NULL CHECK (kind IN ('image','video')),
+  origin     TEXT NOT NULL CHECK (origin IN ('source_frame','character_sheet','crop','generated','hand_edit','composite')),
+  depth      INTEGER NOT NULL DEFAULT 0,
+  parent_id  INTEGER REFERENCES asset(id),
+  thumb      TEXT,
+  width      INTEGER,
+  height     INTEGER,
+  duration_sec REAL,  -- video length (ffprobe); NULL for images or when unknown
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cut (
+  id         TEXT PRIMARY KEY,
+  title      TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS run (
+  id          INTEGER PRIMARY KEY,
+  provider    TEXT NOT NULL CHECK (provider IN ('higgsfield','comfyui','local_script','manual')),
+  model       TEXT,
+  prompt      TEXT,
+  negative    TEXT,
+  settings    TEXT,
+  seed        TEXT,
+  cost        REAL,
+  cost_unit   TEXT,
+  job_id      TEXT,
+  cut         TEXT REFERENCES cut(id),
+  stage       TEXT CHECK (stage IS NULL OR stage IN ('ref_image','video','final')),
+  started_at  TEXT,
+  finished_at TEXT,
+  status      TEXT,
+  note        TEXT,
+  created_by  TEXT,
+  sidecar     TEXT,
+  created_at  TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS run_provider_job ON run(provider, job_id) WHERE job_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS run_input (
+  run_id   INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+  asset_id INTEGER NOT NULL REFERENCES asset(id),
+  role     TEXT NOT NULL CHECK (role IN ('base_frame','character_ref','crop_ref','mask','first_frame','last_frame','motion_ref','style_ref')),
+  ord      INTEGER NOT NULL,
+  mention  TEXT,
+  -- Set when this input came from a reference bundle (members are frozen per run).
+  group_id INTEGER REFERENCES ref_group(id),
+  PRIMARY KEY (run_id, ord)
+);
+CREATE INDEX IF NOT EXISTS run_input_asset ON run_input(asset_id);
+
+CREATE TABLE IF NOT EXISTS run_output (
+  run_id   INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+  asset_id INTEGER NOT NULL REFERENCES asset(id),
+  idx      INTEGER NOT NULL,
+  -- Take number within the run's cut (1, 2, 3... in ingest order); NULL when the run has no cut.
+  take_no  INTEGER,
+  PRIMARY KEY (run_id, idx)
+);
+CREATE INDEX IF NOT EXISTS run_output_asset ON run_output(asset_id);
+
+-- Pins keep history: the current pin for (cut, stage) is the latest row.
+CREATE TABLE IF NOT EXISTS pin (
+  id        INTEGER PRIMARY KEY,
+  cut       TEXT NOT NULL,
+  stage     TEXT NOT NULL,
+  asset_id  INTEGER NOT NULL REFERENCES asset(id),
+  pinned_at TEXT NOT NULL,
+  reason    TEXT
+);
+CREATE INDEX IF NOT EXISTS pin_cut_stage ON pin(cut, stage, pinned_at);
+
+-- Reference bundles: characters / backgrounds / props kept together as a node box on the canvas.
+CREATE TABLE IF NOT EXISTS ref_group (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE,
+  kind       TEXT NOT NULL CHECK (kind IN ('character','background','prop','other')),
+  x          REAL,
+  y          REAL,
+  w          REAL,
+  h          REAL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ref_group_member (
+  group_id INTEGER NOT NULL REFERENCES ref_group(id) ON DELETE CASCADE,
+  asset_id INTEGER NOT NULL REFERENCES asset(id),
+  ord      INTEGER NOT NULL,
+  label    TEXT,
+  PRIMARY KEY (group_id, asset_id)
+);
+
+-- Which bundles a run used (its members are expanded into run_input with group_id).
+CREATE TABLE IF NOT EXISTS run_group (
+  run_id   INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+  group_id INTEGER NOT NULL REFERENCES ref_group(id),
+  ord      INTEGER NOT NULL,
+  mention  TEXT,
+  PRIMARY KEY (run_id, group_id)
+);
+
+-- Notes and pencil markup on an asset. Originals are never modified.
+CREATE TABLE IF NOT EXISTS annotation (
+  id         INTEGER PRIMARY KEY,
+  asset_id   INTEGER NOT NULL REFERENCES asset(id),
+  kind       TEXT NOT NULL CHECK (kind IN ('note','markup')),
+  text       TEXT,
+  strokes    TEXT,  -- JSON [{points:[[x,y],...], color?, width?}], x/y normalized 0..1
+  time_sec   REAL,  -- video only
+  author     TEXT NOT NULL CHECK (author IN ('user','claude')),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS annotation_asset ON annotation(asset_id, created_at);
+`;
+function migrate(db2) {
+  const cols = (t) => db2.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+  if (!cols("run_input").includes("group_id")) db2.exec("ALTER TABLE run_input ADD COLUMN group_id INTEGER REFERENCES ref_group(id)");
+  if (!cols("asset").includes("duration_sec")) db2.exec("ALTER TABLE asset ADD COLUMN duration_sec REAL");
+  if (!cols("run_output").includes("take_no")) {
+    db2.exec("ALTER TABLE run_output ADD COLUMN take_no INTEGER");
+    renumberAllTakes(db2);
+  }
+}
+function renumberAllTakes(db2) {
+  const rows = db2.prepare(
+    `SELECT ro.run_id, ro.idx, r.cut FROM run_output ro JOIN run r ON r.id = ro.run_id
+       WHERE r.cut IS NOT NULL ORDER BY r.cut, COALESCE(r.started_at, r.created_at), r.id, ro.idx`
+  ).all();
+  const upd = db2.prepare("UPDATE run_output SET take_no = ? WHERE run_id = ? AND idx = ?");
+  const n = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    const k = (n.get(r.cut) ?? 0) + 1;
+    n.set(r.cut, k);
+    upd.run(k, r.run_id, r.idx);
+  }
+}
+function openDb(file) {
+  if (file !== ":memory:") fs.mkdirSync(path2.dirname(file), { recursive: true });
+  const db2 = new DatabaseSync(file);
+  db2.exec(SCHEMA);
+  migrate(db2);
+  return db2;
+}
+function now() {
+  return (/* @__PURE__ */ new Date()).toISOString();
+}
+
+// packages/server/src/ingest.ts
+import fs4 from "node:fs";
+import path5 from "node:path";
+
+// packages/server/src/groups.ts
+import fs3 from "node:fs";
+import path4 from "node:path";
+
+// packages/server/src/media.ts
+import { createHash } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import fs2 from "node:fs";
+import path3 from "node:path";
+var IMAGE_EXT = /* @__PURE__ */ new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".avif"]);
+var VIDEO_EXT = /* @__PURE__ */ new Set([".mp4", ".mov", ".webm", ".mkv", ".m4v", ".avi"]);
+function kindOf(file) {
+  const ext = path3.extname(file).toLowerCase();
+  if (IMAGE_EXT.has(ext)) return "image";
+  if (VIDEO_EXT.has(ext)) return "video";
+  return null;
+}
+function sha256File(file) {
+  return new Promise((resolve, reject) => {
+    const h = createHash("sha256");
+    fs2.createReadStream(file).on("data", (d) => h.update(d)).on("error", reject).on("end", () => resolve(h.digest("hex")));
+  });
+}
+var sharpMod;
+async function getSharp() {
+  if (sharpMod === void 0) {
+    try {
+      sharpMod = (await import("sharp")).default;
+    } catch {
+      console.warn("[shotlog] sharp not available: thumbnails via ffmpeg if it is on PATH");
+      sharpMod = null;
+    }
+  }
+  return sharpMod;
+}
+var ffmpegOk;
+function hasFfmpeg() {
+  if (ffmpegOk === void 0) {
+    const r = spawnSync("ffmpeg", ["-version"], { stdio: "ignore" });
+    ffmpegOk = r.status === 0;
+    if (!ffmpegOk) console.warn("[shotlog] ffmpeg not on PATH: video thumbnails disabled");
+  }
+  return ffmpegOk;
+}
+function run(cmd, args) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd, args, { stdio: "ignore" });
+    p.on("error", reject);
+    p.on("exit", (code) => code === 0 ? resolve() : reject(new Error(`${cmd} exited ${code}`)));
+  });
+}
+function runOut(cmd, args) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"] });
+    let out = "";
+    p.stdout.on("data", (d) => out += d);
+    p.on("error", reject);
+    p.on("exit", (code) => code === 0 ? resolve(out) : reject(new Error(`${cmd} exited ${code}`)));
+  });
+}
+async function videoDuration(abs) {
+  if (!hasFfmpeg()) return null;
+  try {
+    const out = await runOut("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", abs]);
+    const n = Number.parseFloat(out.trim());
+    return Number.isFinite(n) && n > 0 ? Math.round(n * 1e3) / 1e3 : null;
+  } catch {
+    return null;
+  }
+}
+var THUMB_SIZE = 320;
+async function makeThumb(abs, kind, sha, thumbsDir) {
+  const out = { thumb: null, width: null, height: null, duration_sec: null };
+  try {
+    fs2.mkdirSync(thumbsDir, { recursive: true });
+    const sharp = await getSharp();
+    let source = abs;
+    let tmp = null;
+    if (kind === "video") {
+      if (!hasFfmpeg()) return out;
+      out.duration_sec = await videoDuration(abs);
+      tmp = path3.join(thumbsDir, `${sha}.frame.png`);
+      await run("ffmpeg", ["-y", "-loglevel", "error", "-i", abs, "-frames:v", "1", tmp]);
+      source = tmp;
+    }
+    try {
+      if (!sharp && hasFfmpeg()) {
+        const dims = await runOut("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", source]).catch(() => "");
+        const m = /(\d+)x(\d+)/.exec(dims);
+        if (m) {
+          out.width = Number(m[1]);
+          out.height = Number(m[2]);
+        }
+        const name2 = `${sha}.jpg`;
+        const scale = `scale='min(${THUMB_SIZE},iw)':'min(${THUMB_SIZE},ih)':force_original_aspect_ratio=decrease`;
+        await run("ffmpeg", ["-y", "-loglevel", "error", "-i", source, "-frames:v", "1", "-vf", scale, "-q:v", "4", path3.join(thumbsDir, name2)]);
+        out.thumb = name2;
+        return out;
+      }
+      if (!sharp) {
+        if (tmp) {
+          const name2 = `${sha}.png`;
+          fs2.renameSync(tmp, path3.join(thumbsDir, name2));
+          tmp = null;
+          out.thumb = name2;
+        }
+        return out;
+      }
+      const meta = await sharp(source).metadata();
+      out.width = meta.width ?? null;
+      out.height = meta.height ?? null;
+      const name = `${sha}.webp`;
+      await sharp(source).resize(THUMB_SIZE, THUMB_SIZE, { fit: "inside", withoutEnlargement: true }).webp({ quality: 80 }).toFile(path3.join(thumbsDir, name));
+      out.thumb = name;
+    } finally {
+      if (tmp) fs2.rmSync(tmp, { force: true });
+    }
+  } catch (e) {
+    console.warn(`[shotlog] thumbnail failed for ${abs}: ${e.message}`);
+  }
+  return out;
+}
+
+// packages/server/src/groups.ts
+var GROUP_KINDS = ["character", "background", "prop", "other"];
+var DEFAULT_ROLE = {
+  character: "character_ref",
+  background: "style_ref",
+  prop: "style_ref",
+  other: "style_ref"
+};
+var MEMBER_ORIGIN = {
+  character: "character_sheet",
+  background: "source_frame",
+  prop: "source_frame",
+  other: "source_frame"
+};
+var GroupError = class extends Error {
+};
+function findGroup(db2, ref) {
+  const key = String(ref).trim();
+  if (/^\d+$/.test(key)) {
+    const byId = db2.prepare("SELECT * FROM ref_group WHERE id = ?").get(Number(key));
+    if (byId) return byId;
+  }
+  return groupByName(db2, key);
+}
+function groupByName(db2, name) {
+  return db2.prepare("SELECT * FROM ref_group WHERE name = ?").get(name) ?? null;
+}
+function groupMembers(db2, groupId) {
+  return db2.prepare(
+    `SELECT a.*, m.group_id, m.ord, m.label FROM ref_group_member m JOIN asset a ON a.id = m.asset_id
+       WHERE m.group_id = ? ORDER BY m.ord, a.id`
+  ).all(groupId);
+}
+function listGroupRows(db2) {
+  return db2.prepare("SELECT * FROM ref_group ORDER BY kind, name").all();
+}
+function groupUsage(db2) {
+  const m = /* @__PURE__ */ new Map();
+  for (const r of db2.prepare("SELECT group_id, COUNT(*) AS n FROM run_group GROUP BY group_id").all())
+    m.set(r.group_id, r.n);
+  return m;
+}
+function checkBox(b) {
+  for (const k of ["x", "y", "w", "h"]) {
+    const v = b[k];
+    if (v != null && (typeof v !== "number" || !Number.isFinite(v))) throw new GroupError(`${k} must be a number`);
+  }
+  for (const k of ["w", "h"]) if (b[k] != null && b[k] <= 0) throw new GroupError(`${k} must be > 0`);
+}
+function createGroup(db2, g) {
+  const name = (g.name ?? "").trim();
+  if (!name) throw new GroupError("name is required");
+  const kind = g.kind ?? "other";
+  if (!GROUP_KINDS.includes(kind)) throw new GroupError(`kind must be one of ${GROUP_KINDS.join(", ")}`);
+  checkBox(g);
+  if (groupByName(db2, name)) throw new GroupError(`a bundle named "${name}" already exists`);
+  const t = now();
+  const r = db2.prepare("INSERT INTO ref_group (name, kind, x, y, w, h, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(name, kind, g.x ?? null, g.y ?? null, g.w ?? null, g.h ?? null, t, t);
+  return findGroup(db2, Number(r.lastInsertRowid));
+}
+function updateGroup(db2, ref, patch) {
+  const g = findGroup(db2, ref);
+  if (!g) throw new GroupError(`no bundle ${ref}`);
+  const next = { ...g };
+  if (patch.name !== void 0) {
+    const name = String(patch.name).trim();
+    if (!name) throw new GroupError("name cannot be empty");
+    const other = groupByName(db2, name);
+    if (other && other.id !== g.id) throw new GroupError(`a bundle named "${name}" already exists`);
+    next.name = name;
+  }
+  if (patch.kind !== void 0) {
+    if (!GROUP_KINDS.includes(patch.kind)) throw new GroupError(`kind must be one of ${GROUP_KINDS.join(", ")}`);
+    next.kind = patch.kind;
+  }
+  checkBox(patch);
+  for (const k of ["x", "y", "w", "h"]) if (patch[k] !== void 0) next[k] = patch[k] ?? null;
+  db2.prepare("UPDATE ref_group SET name = ?, kind = ?, x = ?, y = ?, w = ?, h = ?, updated_at = ? WHERE id = ?").run(
+    next.name,
+    next.kind,
+    next.x,
+    next.y,
+    next.w,
+    next.h,
+    now(),
+    g.id
+  );
+  return findGroup(db2, g.id);
+}
+async function addMember(cfg2, db2, ref, m) {
+  const g = findGroup(db2, ref);
+  if (!g) throw new GroupError(`no bundle ${ref}`);
+  let asset;
+  if (m.asset_id != null) {
+    asset = db2.prepare("SELECT * FROM asset WHERE id = ?").get(m.asset_id);
+    if (!asset) throw new GroupError(`unknown asset ${m.asset_id}`);
+  } else if (m.path) {
+    const abs = path4.resolve(cfg2.project, m.path);
+    if (!fs3.existsSync(abs) || !fs3.statSync(abs).isFile()) throw new GroupError(`file not found: ${m.path}`);
+    const kind = kindOf(abs);
+    if (!kind) throw new GroupError(`not an image or video: ${m.path}`);
+    const sha = await sha256File(abs);
+    asset = db2.prepare("SELECT * FROM asset WHERE sha256 = ?").get(sha);
+    if (!asset) {
+      const r = db2.prepare("INSERT INTO asset (sha256, path, kind, origin, depth, created_at) VALUES (?, ?, ?, ?, 0, ?)").run(sha, path4.relative(cfg2.project, abs).split(path4.sep).join("/"), kind, MEMBER_ORIGIN[g.kind], now());
+      asset = db2.prepare("SELECT * FROM asset WHERE id = ?").get(Number(r.lastInsertRowid));
+      await thumbnailAssets(cfg2, db2, [asset]);
+    }
+  } else throw new GroupError("give path or asset_id");
+  const order = m.order ?? (db2.prepare("SELECT ord FROM ref_group_member WHERE group_id = ? AND asset_id = ?").get(g.id, asset.id)?.ord ?? db2.prepare("SELECT COALESCE(MAX(ord), -1) + 1 AS n FROM ref_group_member WHERE group_id = ?").get(g.id).n);
+  db2.prepare(
+    `INSERT INTO ref_group_member (group_id, asset_id, ord, label) VALUES (?, ?, ?, ?)
+     ON CONFLICT (group_id, asset_id) DO UPDATE SET ord = excluded.ord, label = COALESCE(excluded.label, label)`
+  ).run(g.id, asset.id, order, m.label ?? null);
+  db2.prepare("UPDATE ref_group SET updated_at = ? WHERE id = ?").run(now(), g.id);
+  return groupMembers(db2, g.id);
+}
+async function removeMember(cfg2, db2, ref, m) {
+  const g = findGroup(db2, ref);
+  if (!g) throw new GroupError(`no bundle ${ref}`);
+  let assetId = m.asset_id;
+  if (assetId == null && m.path) {
+    const abs = path4.resolve(cfg2.project, m.path);
+    const sha = fs3.existsSync(abs) ? await sha256File(abs) : null;
+    const rel2 = path4.relative(cfg2.project, abs).split(path4.sep).join("/");
+    const a = sha && db2.prepare("SELECT id FROM asset WHERE sha256 = ?").get(sha) || db2.prepare("SELECT id FROM asset WHERE path = ?").get(rel2);
+    assetId = a?.id;
+  }
+  if (assetId == null) throw new GroupError("member not found");
+  const r = db2.prepare("DELETE FROM ref_group_member WHERE group_id = ? AND asset_id = ?").run(g.id, assetId);
+  if (r.changes === 0) throw new GroupError("member not found");
+  db2.prepare("UPDATE ref_group SET updated_at = ? WHERE id = ?").run(now(), g.id);
+  return groupMembers(db2, g.id);
+}
+
+// packages/server/src/types.ts
+var PROVIDERS = ["higgsfield", "comfyui", "local_script", "manual"];
+var STAGES = ["ref_image", "video", "final"];
+var ORIGINS = ["source_frame", "character_sheet", "crop", "generated", "hand_edit", "composite"];
+var ROLES = [
+  "base_frame",
+  "character_ref",
+  "crop_ref",
+  "mask",
+  "first_frame",
+  "last_frame",
+  "motion_ref",
+  "style_ref"
+];
+
+// packages/server/src/ingest.ts
+var SidecarError = class extends Error {
+};
+var INHERITS_PARENT = ["crop", "hand_edit", "composite"];
+function fail(msg) {
+  throw new SidecarError(msg);
+}
+function validateSidecar(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) fail("sidecar must be a JSON object");
+  const s = raw;
+  if (!PROVIDERS.includes(s.provider)) fail(`provider must be one of ${PROVIDERS.join(", ")}`);
+  if (s.stage != null && !STAGES.includes(s.stage)) fail(`stage must be one of ${STAGES.join(", ")}`);
+  if (!Array.isArray(s.outputs) || s.outputs.length === 0) fail("outputs must be a non-empty array");
+  s.outputs.forEach((o, i) => {
+    if (!o || typeof o.path !== "string") fail(`outputs[${i}].path is required`);
+  });
+  if (s.inputs != null && !Array.isArray(s.inputs)) fail("inputs must be an array");
+  (s.inputs ?? []).forEach((v, i) => {
+    const inp = v;
+    if (!inp || typeof inp !== "object") fail(`inputs[${i}] must be an object`);
+    if (!inp.path && !inp.sha256 && !inp.media_id && !inp.group) fail(`inputs[${i}] needs path, sha256, media_id or group`);
+    if (inp.group != null && typeof inp.group !== "string" && typeof inp.group !== "number") fail(`inputs[${i}].group must be a bundle name`);
+    if (!(inp.group != null && inp.role == null) && !ROLES.includes(inp.role)) fail(`inputs[${i}].role must be one of ${ROLES.join(", ")}`);
+    if (inp.origin != null && !ORIGINS.includes(inp.origin)) fail(`inputs[${i}].origin must be one of ${ORIGINS.join(", ")}`);
+  });
+  if (s.settings != null && (typeof s.settings !== "object" || Array.isArray(s.settings))) fail("settings must be an object");
+  if (s.cost != null && typeof s.cost.amount !== "number") fail("cost.amount must be a number");
+  return s;
+}
+function rel(cfg2, abs) {
+  return path5.relative(cfg2.project, abs).split(path5.sep).join("/");
+}
+function getAsset(db2, where, value) {
+  return db2.prepare(`SELECT * FROM asset WHERE ${where} = ?`).get(value);
+}
+function insertAsset(ctx, a) {
+  const r = ctx.db.prepare(
+    `INSERT INTO asset (sha256, media_id, path, kind, origin, depth, parent_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(a.sha256, a.media_id, a.path, a.kind, a.origin, a.depth, a.parent_id, now());
+  const row = getAsset(ctx.db, "id", Number(r.lastInsertRowid));
+  ctx.fresh.push(row);
+  return row;
+}
+async function hashExisting(cfg2, p, what) {
+  const abs = path5.resolve(cfg2.project, p);
+  if (!fs4.existsSync(abs) || !fs4.statSync(abs).isFile()) fail(`${what}: file not found: ${p}`);
+  const kind = kindOf(abs);
+  if (!kind) fail(`${what}: not an image or video: ${p}`);
+  return { abs, kind, sha: await sha256File(abs) };
+}
+function sourceAsset(ctx, p, origin, parent, mediaId) {
+  const { abs, kind, sha } = ctx.hashed.get(p);
+  const existing = getAsset(ctx.db, "sha256", sha);
+  if (existing) {
+    if (mediaId && !existing.media_id) ctx.db.prepare("UPDATE asset SET media_id = ? WHERE id = ?").run(mediaId, existing.id);
+    return existing;
+  }
+  let depth = 0;
+  if (INHERITS_PARENT.includes(origin) && parent) depth = parent.depth;
+  else if (origin === "generated") depth = 1;
+  return insertAsset(ctx, {
+    sha256: sha,
+    media_id: mediaId,
+    path: rel(ctx.cfg, abs),
+    kind,
+    origin,
+    depth,
+    parent_id: parent?.id ?? null
+  });
+}
+function resolveInput(ctx, inp, i) {
+  const what = `inputs[${i}]`;
+  const mediaId = inp.media_id ?? null;
+  if (inp.path) {
+    const parent = inp.parent ? sourceAsset(ctx, inp.parent, "source_frame", null, null) : null;
+    return sourceAsset(ctx, inp.path, inp.origin ?? "source_frame", parent, mediaId);
+  }
+  if (inp.sha256) {
+    const a = getAsset(ctx.db, "sha256", inp.sha256.toLowerCase());
+    if (!a) fail(`${what}: no known asset with sha256 ${inp.sha256}`);
+    return a;
+  }
+  const byMedia = getAsset(ctx.db, "media_id", mediaId);
+  if (byMedia) return byMedia;
+  return insertAsset(ctx, {
+    sha256: null,
+    media_id: mediaId,
+    path: null,
+    kind: "image",
+    origin: inp.origin ?? "source_frame",
+    depth: 0,
+    parent_id: null
+  });
+}
+async function ingestSidecar(cfg2, db2, raw, sidecarName) {
+  const s = validateSidecar(raw);
+  if (s.job_id) {
+    const dup = db2.prepare("SELECT id FROM run WHERE provider = ? AND job_id = ?").get(s.provider, s.job_id);
+    if (dup) return { runId: dup.id, duplicate: true };
+  }
+  const ctx = { cfg: cfg2, db: db2, fresh: [], hashed: /* @__PURE__ */ new Map() };
+  for (const [i, inp] of (s.inputs ?? []).entries()) {
+    if (inp.path) ctx.hashed.set(inp.path, await hashExisting(cfg2, inp.path, `inputs[${i}]`));
+    if (inp.path && inp.parent) ctx.hashed.set(inp.parent, await hashExisting(cfg2, inp.parent, `inputs[${i}].parent`));
+  }
+  const outputs = [];
+  for (const [i, o] of s.outputs.entries()) outputs.push(await hashExisting(cfg2, o.path, `outputs[${i}]`));
+  db2.exec("BEGIN");
+  let runId;
+  try {
+    const rows = [];
+    const usedGroups = [];
+    for (const [i, inp] of (s.inputs ?? []).entries()) {
+      if (inp.group != null) {
+        const g = findGroup(db2, inp.group);
+        if (!g) fail(`inputs[${i}]: no reference bundle "${inp.group}"`);
+        const members = groupMembers(db2, g.id);
+        if (!members.length) fail(`inputs[${i}]: bundle "${g.name}" has no members`);
+        if (usedGroups.some((u) => u.group_id === g.id)) continue;
+        usedGroups.push({ group_id: g.id, mention: inp.name ?? null });
+        for (const m of members) rows.push({ asset: m, role: inp.role ?? DEFAULT_ROLE[g.kind], mention: m.label, group_id: g.id });
+      } else rows.push({ asset: resolveInput(ctx, inp, i), role: inp.role, mention: inp.name ?? null, group_id: null });
+    }
+    const outDepth = rows.reduce((m, r2) => Math.max(m, r2.asset.depth), 0) + 1;
+    if (s.cut) db2.prepare("INSERT OR IGNORE INTO cut (id, created_at) VALUES (?, ?)").run(s.cut, now());
+    const seed = s.settings?.seed;
+    const r = db2.prepare(
+      `INSERT INTO run (provider, model, prompt, negative, settings, seed, cost, cost_unit, job_id, cut, stage,
+                          started_at, finished_at, status, note, created_by, sidecar, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      s.provider,
+      s.model ?? null,
+      s.prompt ?? null,
+      s.negative ?? null,
+      s.settings ? JSON.stringify(s.settings) : null,
+      seed == null ? null : String(seed),
+      s.cost?.amount ?? null,
+      s.cost?.unit ?? null,
+      s.job_id ?? null,
+      s.cut ?? null,
+      s.stage ?? null,
+      s.started_at ?? null,
+      s.finished_at ?? null,
+      s.status ?? "done",
+      s.note ?? null,
+      s.created_by ?? null,
+      sidecarName ?? null,
+      now()
+    );
+    runId = Number(r.lastInsertRowid);
+    const insIn = db2.prepare("INSERT INTO run_input (run_id, asset_id, role, ord, mention, group_id) VALUES (?, ?, ?, ?, ?, ?)");
+    rows.forEach((r2, i) => insIn.run(runId, r2.asset.id, r2.role, i, r2.mention, r2.group_id));
+    const insGroup = db2.prepare("INSERT INTO run_group (run_id, group_id, ord, mention) VALUES (?, ?, ?, ?)");
+    usedGroups.forEach((g, i) => insGroup.run(runId, g.group_id, i, g.mention));
+    const lastTake = s.cut ? db2.prepare("SELECT COALESCE(MAX(ro.take_no), 0) AS n FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = ?").get(s.cut).n : null;
+    const insOut = db2.prepare("INSERT INTO run_output (run_id, asset_id, idx, take_no) VALUES (?, ?, ?, ?)");
+    outputs.forEach((o, i) => {
+      const asset = getAsset(db2, "sha256", o.sha) ?? insertAsset(ctx, {
+        sha256: o.sha,
+        media_id: null,
+        path: rel(cfg2, o.abs),
+        kind: o.kind,
+        origin: "generated",
+        depth: outDepth,
+        parent_id: null
+      });
+      insOut.run(runId, asset.id, i, lastTake == null ? null : lastTake + i + 1);
+    });
+    db2.exec("COMMIT");
+  } catch (e) {
+    db2.exec("ROLLBACK");
+    throw e;
+  }
+  await thumbnailAssets(cfg2, db2, ctx.fresh);
+  return { runId, duplicate: false };
+}
+async function thumbnailAssets(cfg2, db2, assets) {
+  const { thumbs } = dataPaths(cfg2);
+  const upd = db2.prepare("UPDATE asset SET thumb = ?, width = ?, height = ?, duration_sec = ? WHERE id = ?");
+  for (const a of assets) {
+    if (!a.path || !a.sha256) continue;
+    const t = await makeThumb(path5.resolve(cfg2.project, a.path), a.kind, a.sha256, thumbs);
+    upd.run(t.thumb, t.width, t.height, t.duration_sec, a.id);
+  }
+}
+async function backfillDurations(cfg2, db2) {
+  const rows = db2.prepare("SELECT id, path FROM asset WHERE kind = 'video' AND path IS NOT NULL AND duration_sec IS NULL").all();
+  const upd = db2.prepare("UPDATE asset SET duration_sec = ? WHERE id = ?");
+  for (const r of rows) {
+    const d = await videoDuration(path5.resolve(cfg2.project, r.path));
+    if (d != null) upd.run(d, r.id);
+  }
+}
+function uniqueTarget(dir, name) {
+  fs4.mkdirSync(dir, { recursive: true });
+  let target = path5.join(dir, name);
+  if (fs4.existsSync(target)) {
+    const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+    target = path5.join(dir, `${stamp}_${name}`);
+  }
+  return target;
+}
+async function ingestFile(cfg2, db2, inboxFile) {
+  const p = dataPaths(cfg2);
+  const name = path5.basename(inboxFile);
+  const claimDir = path5.join(p.inbox, ".claimed");
+  fs4.mkdirSync(claimDir, { recursive: true });
+  const file = path5.join(claimDir, `${process.pid}-${Date.now()}-${name}`);
+  try {
+    fs4.renameSync(inboxFile, file);
+  } catch {
+    return null;
+  }
+  return ingestClaimed(cfg2, db2, file, name);
+}
+async function ingestClaimed(cfg2, db2, file, name) {
+  const p = dataPaths(cfg2);
+  try {
+    const raw = JSON.parse(fs4.readFileSync(file, "utf8"));
+    const r = await ingestSidecar(cfg2, db2, raw, name);
+    fs4.renameSync(file, uniqueTarget(p.processed, name));
+    return { file: name, ok: true, ...r };
+  } catch (e) {
+    const msg = e instanceof SyntaxError ? `invalid JSON: ${e.message}` : e.message;
+    const target = uniqueTarget(p.failed, name);
+    fs4.renameSync(file, target);
+    fs4.writeFileSync(`${target}.error.txt`, `${msg}
+`);
+    return { file: name, ok: false, error: msg };
+  }
+}
+var SETTLE_MS = 500;
+async function scanInbox(cfg2, db2) {
+  const { inbox } = dataPaths(cfg2);
+  fs4.mkdirSync(inbox, { recursive: true });
+  const results = [];
+  const files = fs4.readdirSync(inbox, { withFileTypes: true }).filter((d) => d.isFile() && d.name.toLowerCase().endsWith(".json")).map((d) => path5.join(inbox, d.name)).filter((f) => Date.now() - fs4.statSync(f).mtimeMs >= SETTLE_MS).sort();
+  for (const f of files) {
+    const r = await ingestFile(cfg2, db2, f);
+    if (!r) continue;
+    console.error(r.ok ? `[shotlog] ingested ${r.file} -> run ${r.runId}${r.duplicate ? " (duplicate job_id, skipped)" : ""}` : `[shotlog] FAILED ${r.file}: ${r.error}`);
+    results.push(r);
+  }
+  return results;
+}
+function watchInbox(cfg2, db2, intervalMs = 1500, onChange) {
+  let busy = false;
+  const tick = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const r = await scanInbox(cfg2, db2);
+      if (r.length && onChange) onChange();
+    } catch (e) {
+      console.error("[shotlog] inbox scan error", e);
+    } finally {
+      busy = false;
+    }
+  };
+  void tick();
+  const t = setInterval(tick, intervalMs);
+  return () => clearInterval(t);
+}
+
+// packages/server/src/server.ts
+import fs6 from "node:fs";
+import http from "node:http";
+import path7 from "node:path";
+import { fileURLToPath } from "node:url";
+
+// packages/server/src/inspect.ts
+import fs5 from "node:fs";
+import path6 from "node:path";
+async function checkInputs(cfg2, db2, paths2) {
+  const out = [];
+  for (const p of paths2) {
+    const abs = path6.resolve(cfg2.project, p);
+    const base = { path: p, exists: false, known: false, depth: null, origin: null, asset_id: null, producedBy: null, takes: [], warning: null };
+    if (!fs5.existsSync(abs) || !fs5.statSync(abs).isFile() || !kindOf(abs)) {
+      out.push({ ...base, warning: fs5.existsSync(abs) ? "not an image or video" : "file not found" });
+      continue;
+    }
+    const sha = await sha256File(abs);
+    const a = db2.prepare("SELECT * FROM asset WHERE sha256 = ?").get(sha);
+    if (!a) {
+      out.push({ ...base, exists: true, depth: 0, origin: null });
+      continue;
+    }
+    const produced = db2.prepare("SELECT MIN(run_id) AS r FROM run_output WHERE asset_id = ?").get(a.id);
+    const takes = db2.prepare(
+      "SELECT r.cut, ro.take_no FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE ro.asset_id = ? AND ro.take_no IS NOT NULL ORDER BY r.cut, ro.take_no"
+    ).all(a.id);
+    out.push({
+      ...base,
+      exists: true,
+      known: true,
+      depth: a.depth,
+      origin: a.origin,
+      asset_id: a.id,
+      producedBy: produced.r,
+      takes: takes.map((t) => ({ ...t })),
+      warning: a.depth >= 1 ? `generated image (depth ${a.depth}): using it as a ref_image input is a re-feed` : null
+    });
+  }
+  return out;
+}
+
+// packages/server/src/diff.ts
+function tokenize(s) {
+  return s.match(/\s+|[\p{L}\p{N}_@'-]+|[^\s\p{L}\p{N}_@'-]/gu) ?? [];
+}
+function diffWords(a, b) {
+  const x = tokenize(a ?? "");
+  const y = tokenize(b ?? "");
+  const n = x.length;
+  const m = y.length;
+  const L = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i2 = n - 1; i2 >= 0; i2--)
+    for (let j2 = m - 1; j2 >= 0; j2--)
+      L[i2][j2] = x[i2] === y[j2] ? L[i2 + 1][j2 + 1] + 1 : Math.max(L[i2 + 1][j2], L[i2][j2 + 1]);
+  const ops = [];
+  const push = (op, text) => {
+    const last = ops[ops.length - 1];
+    if (last && last.op === op) last.text += text;
+    else ops.push({ op, text });
+  };
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (x[i] === y[j]) {
+      push("same", x[i]);
+      i++;
+      j++;
+    } else if (L[i + 1][j] >= L[i][j + 1]) push("del", x[i++]);
+    else push("add", y[j++]);
+  }
+  while (i < n) push("del", x[i++]);
+  while (j < m) push("add", y[j++]);
+  return ops;
+}
+function diffSettings(a = {}, b = {}) {
+  const keys = [.../* @__PURE__ */ new Set([...Object.keys(a), ...Object.keys(b)])].sort();
+  const out = [];
+  for (const key of keys) {
+    if (JSON.stringify(a[key]) !== JSON.stringify(b[key])) out.push({ key, a: a[key], b: b[key] });
+  }
+  return out;
+}
+
+// packages/server/src/prompt.ts
+var REF = /@([\p{L}\p{N}_][\p{L}\p{N}_-]*)/gu;
+var SENTENCE = /(?<!\d)[.!?。]+(?!\d)\s*|\n+\s*/gu;
+var CLAUSE = /[,，;、]\s*/gu;
+function splitKeep(s, re) {
+  const out = [];
+  let last = 0;
+  for (const m of s.matchAll(re)) {
+    const end = m.index + m[0].length;
+    if (end > last) out.push(s.slice(last, end));
+    last = end;
+  }
+  if (last < s.length) out.push(s.slice(last));
+  return out;
+}
+function tokenizeRefs(s) {
+  const out = [];
+  let last = 0;
+  for (const m of s.matchAll(REF)) {
+    if (m.index > last) out.push({ type: "text", text: s.slice(last, m.index) });
+    out.push({ type: "ref", text: m[0], name: m[1] });
+    last = m.index + m[0].length;
+  }
+  if (last < s.length) out.push({ type: "text", text: s.slice(last) });
+  return out;
+}
+function promptParts(prompt) {
+  const p = prompt ?? "";
+  const sentences = splitKeep(p, SENTENCE).map((text) => ({
+    text,
+    clauses: splitKeep(text, CLAUSE).map((c) => ({ text: c, tokens: tokenizeRefs(c) }))
+  }));
+  const refs = [...new Set([...p.matchAll(REF)].map((m) => m[1]))];
+  return { sentences, refs };
+}
+
+// packages/server/src/query.ts
+function producedByMap(db2) {
+  const m = /* @__PURE__ */ new Map();
+  for (const row of db2.prepare("SELECT asset_id, MIN(run_id) AS run_id FROM run_output GROUP BY asset_id").all())
+    m.set(row.asset_id, row.run_id);
+  return m;
+}
+function assetView(a, producedBy) {
+  return {
+    id: a.id,
+    sha256: a.sha256,
+    media_id: a.media_id,
+    path: a.path,
+    kind: a.kind,
+    origin: a.origin,
+    depth: a.depth,
+    parent_id: a.parent_id,
+    width: a.width,
+    height: a.height,
+    duration_sec: a.duration_sec ?? null,
+    thumbUrl: a.thumb ? `/api/thumbs/${a.id}` : null,
+    fileUrl: a.path ? `/api/files/${a.id}` : null,
+    producedBy: producedBy.get(a.id) ?? null
+  };
+}
+function listRuns(db2, f = {}) {
+  const where = [];
+  const args = [];
+  for (const k of ["cut", "model", "provider", "stage"]) {
+    if (f[k]) {
+      where.push(`${k} = ?`);
+      args.push(f[k]);
+    }
+  }
+  let sql = `SELECT * FROM run ${where.length ? "WHERE " + where.join(" AND ") : ""}
+             ORDER BY COALESCE(started_at, created_at) DESC, id DESC`;
+  if (f.limit) {
+    sql += " LIMIT ?";
+    args.push(f.limit);
+  }
+  const runs = db2.prepare(sql).all(...args);
+  return attach(db2, runs);
+}
+function getRun(db2, id) {
+  const r = db2.prepare("SELECT * FROM run WHERE id = ?").get(id);
+  return r ? attach(db2, [r])[0] : null;
+}
+function attach(db2, runs) {
+  if (!runs.length) return [];
+  const ids = runs.map((r) => r.id);
+  const ph = ids.map(() => "?").join(",");
+  const producedBy = producedByMap(db2);
+  const ins = db2.prepare(
+    `SELECT ri.run_id, ri.role, ri.ord, ri.mention, ri.group_id, a.* FROM run_input ri JOIN asset a ON a.id = ri.asset_id
+       WHERE ri.run_id IN (${ph}) ORDER BY ri.ord`
+  ).all(...ids);
+  const grps = db2.prepare(
+    `SELECT rg.run_id, rg.mention, g.id, g.name, g.kind FROM run_group rg JOIN ref_group g ON g.id = rg.group_id
+       WHERE rg.run_id IN (${ph}) ORDER BY rg.ord`
+  ).all(...ids);
+  const outs = db2.prepare(
+    `SELECT ro.run_id, ro.idx, ro.take_no, a.* FROM run_output ro JOIN asset a ON a.id = ro.asset_id
+       WHERE ro.run_id IN (${ph}) ORDER BY ro.idx`
+  ).all(...ids);
+  return runs.map((r) => {
+    const inputs = ins.filter((i) => i.run_id === r.id).map((i) => ({ ...assetView(i, producedBy), role: i.role, order: i.ord, mention: i.mention, group_id: i.group_id }));
+    const groups = grps.filter((g) => g.run_id === r.id).map(({ id, name, kind, mention }) => ({ id, name, kind, mention }));
+    const outputs = outs.filter((o) => o.run_id === r.id).map((o) => ({ ...assetView(o, producedBy), index: o.idx, take_no: o.take_no }));
+    const maxInputDepth = inputs.reduce((m, a) => Math.max(m, a.depth), 0);
+    return {
+      ...r,
+      settings: r.settings ? JSON.parse(r.settings) : null,
+      promptParts: promptParts(r.prompt),
+      inputs,
+      groups,
+      outputs,
+      maxInputDepth,
+      refeed: r.stage === "ref_image" && maxInputDepth >= 1
+    };
+  });
+}
+function getAsset2(db2, id) {
+  return db2.prepare("SELECT * FROM asset WHERE id = ?").get(id) ?? null;
+}
+function setNote(db2, runId, note) {
+  return db2.prepare("UPDATE run SET note = ? WHERE id = ?").run(note, runId).changes > 0;
+}
+function addPin(db2, p) {
+  if (!getAsset2(db2, p.asset_id)) throw new Error(`unknown asset ${p.asset_id}`);
+  db2.prepare("INSERT OR IGNORE INTO cut (id, created_at) VALUES (?, ?)").run(p.cut, now());
+  const r = db2.prepare("INSERT INTO pin (cut, stage, asset_id, pinned_at, reason) VALUES (?, ?, ?, ?, ?)").run(p.cut, p.stage, p.asset_id, now(), p.reason ?? null);
+  return db2.prepare("SELECT * FROM pin WHERE id = ?").get(Number(r.lastInsertRowid));
+}
+function listPins(db2, opts = {}) {
+  const args = [];
+  const cutWhere = opts.cut ? "WHERE cut = ?" : "";
+  if (opts.cut) args.push(opts.cut);
+  if (opts.history) return db2.prepare(`SELECT * FROM pin ${cutWhere} ORDER BY pinned_at DESC, id DESC`).all(...args);
+  return db2.prepare(
+    `SELECT p.* FROM pin p
+       WHERE p.id = (SELECT p2.id FROM pin p2 WHERE p2.cut = p.cut AND p2.stage = p.stage ORDER BY p2.pinned_at DESC, p2.id DESC LIMIT 1)
+       ${opts.cut ? "AND p.cut = ?" : ""}
+       ORDER BY p.cut, p.stage`
+  ).all(...args);
+}
+function compareRuns(db2, a, b) {
+  const ra = getRun(db2, a);
+  const rb = getRun(db2, b);
+  if (!ra || !rb) return null;
+  const pick = (r) => ({ provider: r.provider, model: r.model, seed: r.seed, stage: r.stage, cost: r.cost });
+  return {
+    a,
+    b,
+    prompt: diffWords(ra.prompt ?? "", rb.prompt ?? ""),
+    negative: diffWords(ra.negative ?? "", rb.negative ?? ""),
+    fields: diffSettings(pick(ra), pick(rb)),
+    settings: diffSettings(ra.settings ?? {}, rb.settings ?? {})
+  };
+}
+function naturalCompare(a, b) {
+  return a.localeCompare(b, void 0, { numeric: true, sensitivity: "base" });
+}
+function takesFromRuns(db2, cut, runs) {
+  const pins = listPins(db2, { cut });
+  const out = [];
+  for (const r of runs) {
+    for (const o of r.outputs) {
+      if (o.take_no == null) continue;
+      const { index, take_no, ...asset } = o;
+      out.push({
+        cut,
+        take_no,
+        run_id: r.id,
+        index,
+        stage: r.stage,
+        provider: r.provider,
+        model: r.model,
+        seed: r.seed,
+        cost: r.cost,
+        cost_unit: r.cost_unit,
+        prompt: r.prompt,
+        negative: r.negative,
+        promptParts: r.promptParts,
+        settings: r.settings,
+        started_at: r.started_at,
+        created_at: r.created_at,
+        run_note: r.note,
+        refeed: r.refeed,
+        asset,
+        inputs: r.inputs,
+        groups: r.groups,
+        fixedFor: pins.filter((p) => p.asset_id === asset.id).map((p) => p.stage),
+        annotations: listAnnotations(db2, asset.id)
+      });
+    }
+  }
+  return out.sort((a, b) => a.take_no - b.take_no);
+}
+function listTakes(db2, cut) {
+  return takesFromRuns(db2, cut, listRuns(db2, { cut }));
+}
+function getTake(db2, cut, takeNo) {
+  const row = db2.prepare("SELECT ro.run_id FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = ? AND ro.take_no = ?").get(cut, takeNo);
+  if (!row) return null;
+  const run2 = getRun(db2, row.run_id);
+  return takesFromRuns(db2, cut, [run2]).find((t) => t.take_no === takeNo) ?? null;
+}
+function takeNoOf(db2, cut, assetId) {
+  const r = db2.prepare(
+    "SELECT MIN(ro.take_no) AS n FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = ? AND ro.asset_id = ?"
+  ).get(cut, assetId);
+  return r.n;
+}
+function listCuts(db2) {
+  const cuts = db2.prepare(
+    `SELECT c.id, c.title, c.created_at,
+              (SELECT COUNT(*) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = c.id) AS takes,
+              (SELECT COUNT(*) FROM run r WHERE r.cut = c.id) AS attempts,
+              (SELECT MAX(ro.take_no) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = c.id) AS last_take
+       FROM cut c`
+  ).all();
+  const pins = listPins(db2);
+  return cuts.sort((a, b) => naturalCompare(a.id, b.id)).map((c) => {
+    const fixed = {};
+    let latest = null;
+    for (const p of pins.filter((p2) => p2.cut === c.id)) {
+      const f = { stage: p.stage, take_no: takeNoOf(db2, c.id, p.asset_id), asset_id: p.asset_id, pinned_at: p.pinned_at, reason: p.reason };
+      fixed[p.stage] = f;
+      if (!latest || f.pinned_at > latest.pinned_at) latest = f;
+    }
+    return { ...c, fixed, fixedTake: latest, ...cutDuration(db2, c.id, fixed.video?.asset_id ?? null) };
+  }).map((c, i, all) => {
+    const start_sec = all.slice(0, i).reduce((s, x) => s + (x.duration_sec ?? 0), 0);
+    return { ...c, start_sec: Math.round(start_sec * 1e3) / 1e3 };
+  });
+}
+function cutDuration(db2, cut, fixedVideoAsset) {
+  if (fixedVideoAsset != null) {
+    const a = getAsset2(db2, fixedVideoAsset);
+    if (a?.duration_sec) {
+      const prev = db2.prepare(
+        `SELECT a.duration_sec FROM pin p JOIN asset a ON a.id = p.asset_id
+             WHERE p.cut = ? AND p.stage = 'video' AND p.asset_id != ? AND a.duration_sec IS NOT NULL
+             ORDER BY p.pinned_at DESC, p.id DESC LIMIT 1`
+      ).get(cut, fixedVideoAsset)?.duration_sec;
+      return {
+        duration_sec: a.duration_sec,
+        duration_source: "fixed_video",
+        prev_duration_sec: prev != null && Math.abs(prev - a.duration_sec) > 0.01 ? prev : null
+      };
+    }
+  }
+  const latest = db2.prepare(
+    `SELECT a.duration_sec, r.settings FROM run_output ro JOIN run r ON r.id = ro.run_id JOIN asset a ON a.id = ro.asset_id
+       WHERE r.cut = ? AND a.kind = 'video' ORDER BY ro.take_no DESC LIMIT 1`
+  ).get(cut);
+  if (latest?.duration_sec) return { duration_sec: latest.duration_sec, duration_source: "latest_video", prev_duration_sec: null };
+  const setting = latest?.settings ? Number(JSON.parse(latest.settings).duration) : NaN;
+  if (Number.isFinite(setting) && setting > 0) return { duration_sec: setting, duration_source: "setting", prev_duration_sec: null };
+  return { duration_sec: null, duration_source: null, prev_duration_sec: null };
+}
+function setFixed(db2, cut, takeNo, opts = {}) {
+  const t = getTake(db2, cut, takeNo);
+  if (!t) throw new Error(`no take ${takeNo} in cut ${cut}`);
+  const stage = opts.stage ?? t.stage;
+  if (!stage) throw new Error("this take has no stage; pass stage explicitly");
+  return addPin(db2, { cut, stage, asset_id: t.asset.id, reason: opts.reason });
+}
+function annotationView(r) {
+  return { ...r, strokes: r.strokes ? JSON.parse(r.strokes) : null };
+}
+function listAnnotations(db2, assetId) {
+  return db2.prepare("SELECT * FROM annotation WHERE asset_id = ? ORDER BY created_at, id").all(assetId).map(annotationView);
+}
+var ValidationError = class extends Error {
+};
+function validateStrokes(v) {
+  if (!Array.isArray(v)) throw new ValidationError("strokes must be an array");
+  return v.map((s, i) => {
+    const st = s;
+    if (!st || !Array.isArray(st.points) || st.points.length === 0) throw new ValidationError(`strokes[${i}].points must be a non-empty array`);
+    for (const pt of st.points) {
+      if (!Array.isArray(pt) || pt.length !== 2 || pt.some((n) => typeof n !== "number" || n < 0 || n > 1))
+        throw new ValidationError(`strokes[${i}].points must be [x, y] pairs normalized to 0..1`);
+    }
+    const out = { points: st.points.map(([x, y]) => [x, y]) };
+    if (st.color != null) out.color = String(st.color);
+    if (st.width != null) {
+      if (typeof st.width !== "number" || st.width <= 0) throw new ValidationError(`strokes[${i}].width must be a positive number`);
+      out.width = st.width;
+    }
+    return out;
+  });
+}
+function addAnnotation(db2, a) {
+  if (!getAsset2(db2, a.asset_id)) throw new ValidationError(`unknown asset ${a.asset_id}`);
+  const kind = a.kind ?? (a.strokes ? "markup" : "note");
+  if (kind !== "note" && kind !== "markup") throw new ValidationError("kind must be note or markup");
+  const author = a.author ?? "user";
+  if (author !== "user" && author !== "claude") throw new ValidationError("author must be user or claude");
+  const text = a.text == null || a.text === "" ? null : String(a.text);
+  const strokes = a.strokes == null ? null : validateStrokes(a.strokes);
+  if (kind === "note" && !text) throw new ValidationError("a note needs text");
+  if (kind === "markup" && !strokes) throw new ValidationError("markup needs strokes");
+  if (a.time_sec != null && (typeof a.time_sec !== "number" || a.time_sec < 0)) throw new ValidationError("time_sec must be >= 0");
+  const r = db2.prepare("INSERT INTO annotation (asset_id, kind, text, strokes, time_sec, author, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(a.asset_id, kind, text, strokes ? JSON.stringify(strokes) : null, a.time_sec ?? null, author, now());
+  return annotationView(db2.prepare("SELECT * FROM annotation WHERE id = ?").get(Number(r.lastInsertRowid)));
+}
+function deleteAnnotation(db2, id) {
+  return db2.prepare("DELETE FROM annotation WHERE id = ?").run(id).changes > 0;
+}
+function groupView(db2, g, usage = groupUsage(db2), producedBy = producedByMap(db2)) {
+  return {
+    ...g,
+    members: groupMembers(db2, g.id).map((m) => ({ ...assetView(m, producedBy), order: m.ord, label: m.label })),
+    runs: usage.get(g.id) ?? 0
+  };
+}
+function listGroups(db2) {
+  const usage = groupUsage(db2);
+  const producedBy = producedByMap(db2);
+  return listGroupRows(db2).map((g) => groupView(db2, g, usage, producedBy));
+}
+function getGroupView(db2, ref) {
+  const g = findGroup(db2, ref);
+  return g ? groupView(db2, g) : null;
+}
+
+// packages/server/src/server.ts
+var MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".bmp": "image/bmp",
+  ".avif": "image/avif",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
+  ".mkv": "video/x-matroska",
+  ".ico": "image/x-icon"
+};
+var HERE = path7.dirname(fileURLToPath(import.meta.url));
+var WEB_DIST = [process.env.SHOTLOG_WEB_DIR, path7.join(HERE, "web"), path7.resolve(HERE, "../../web/dist")].find(
+  (d) => !!d && fs6.existsSync(path7.join(d, "index.html"))
+) ?? path7.resolve(HERE, "../../web/dist");
+var HttpError = class extends Error {
+  constructor(status, msg) {
+    super(msg);
+    this.status = status;
+  }
+  status;
+};
+function json(res, status, body) {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+async function readBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > 1e6) throw new HttpError(413, "body too large");
+    chunks.push(c);
+  }
+  if (!chunks.length) return {};
+  try {
+    const v = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error();
+    return v;
+  } catch {
+    throw new HttpError(400, "body must be a JSON object");
+  }
+}
+function sendFile(req, res, file, cache = "no-cache") {
+  let stat;
+  try {
+    stat = fs6.statSync(file);
+    if (!stat.isFile()) throw new Error();
+  } catch {
+    throw new HttpError(404, "file not found");
+  }
+  const type = MIME[path7.extname(file).toLowerCase()] ?? "application/octet-stream";
+  const range = req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
+  if (range && (range[1] || range[2])) {
+    let start = range[1] ? Number(range[1]) : stat.size - Number(range[2]);
+    let end = range[1] && range[2] ? Number(range[2]) : stat.size - 1;
+    start = Math.max(0, start);
+    end = Math.min(end, stat.size - 1);
+    if (start > end) {
+      res.writeHead(416, { "content-range": `bytes */${stat.size}` }).end();
+      return;
+    }
+    res.writeHead(206, {
+      "content-type": type,
+      "content-length": end - start + 1,
+      "content-range": `bytes ${start}-${end}/${stat.size}`,
+      "accept-ranges": "bytes",
+      "cache-control": cache
+    });
+    if (req.method === "HEAD") return void res.end();
+    fs6.createReadStream(file, { start, end }).pipe(res);
+    return;
+  }
+  res.writeHead(200, { "content-type": type, "content-length": stat.size, "accept-ranges": "bytes", "cache-control": cache });
+  if (req.method === "HEAD") return void res.end();
+  fs6.createReadStream(file).pipe(res);
+}
+function intParam(v, name) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, `${name} must be a positive integer`);
+  return n;
+}
+function createServer(cfg2, db2) {
+  const paths2 = dataPaths(cfg2);
+  async function route(req, res) {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    const method = req.method ?? "GET";
+    const q = (k) => url.searchParams.get(k) ?? void 0;
+    if (parts[0] !== "api") return serveWeb(req, res, url.pathname);
+    const [, a, b, c] = parts;
+    if (method === "GET" && a === "health") return json(res, 200, { ok: true, name: "shotlog" });
+    if (method === "GET" && a === "project") return json(res, 200, { project: cfg2.project, dataDir: cfg2.dataDir });
+    if (a === "runs") {
+      if (method === "GET" && !b) {
+        const limit = q("limit") ? intParam(q("limit"), "limit") : void 0;
+        return json(res, 200, listRuns(db2, { cut: q("cut"), model: q("model"), provider: q("provider"), stage: q("stage"), limit }));
+      }
+      const id = intParam(b, "run id");
+      if (method === "GET" && !c) {
+        const run2 = getRun(db2, id);
+        return run2 ? json(res, 200, run2) : json(res, 404, { error: "run not found" });
+      }
+      if ((method === "PUT" || method === "POST") && c === "note") {
+        const body = await readBody(req);
+        const note = body.note == null || body.note === "" ? null : String(body.note);
+        if (!setNote(db2, id, note)) throw new HttpError(404, "run not found");
+        return json(res, 200, getRun(db2, id));
+      }
+    }
+    if (method === "GET" && a === "compare") {
+      const out = compareRuns(db2, intParam(q("a"), "a"), intParam(q("b"), "b"));
+      return out ? json(res, 200, out) : json(res, 404, { error: "run not found" });
+    }
+    if (a === "cuts") {
+      if (method === "GET" && !b) return json(res, 200, listCuts(db2));
+      if (method === "GET" && c === "takes" && !parts[4]) return json(res, 200, listTakes(db2, b));
+      if (method === "GET" && c === "takes") {
+        const t = getTake(db2, b, intParam(parts[4], "take number"));
+        return t ? json(res, 200, t) : json(res, 404, { error: "take not found" });
+      }
+      if (method === "POST" && c === "fixed") {
+        const body = await readBody(req);
+        try {
+          const pin = setFixed(db2, b, intParam(String(body.take_no), "take_no"), {
+            stage: typeof body.stage === "string" ? body.stage : void 0,
+            reason: body.reason == null ? null : String(body.reason)
+          });
+          return json(res, 201, pin);
+        } catch (e) {
+          throw new HttpError(404, e.message);
+        }
+      }
+    }
+    if (a === "assets" && c === "annotations") {
+      const assetId = intParam(b, "asset id");
+      if (method === "GET") return json(res, 200, listAnnotations(db2, assetId));
+      if (method === "POST") {
+        const body = await readBody(req);
+        try {
+          return json(
+            res,
+            201,
+            addAnnotation(db2, {
+              asset_id: assetId,
+              kind: body.kind,
+              text: body.text,
+              strokes: body.strokes,
+              time_sec: body.time_sec,
+              author: body.author
+            })
+          );
+        } catch (e) {
+          if (e instanceof ValidationError) throw new HttpError(400, e.message);
+          throw e;
+        }
+      }
+    }
+    if (method === "DELETE" && a === "annotations") {
+      if (!deleteAnnotation(db2, intParam(b, "annotation id"))) throw new HttpError(404, "annotation not found");
+      return json(res, 200, { ok: true });
+    }
+    if (a === "groups") {
+      try {
+        if (method === "GET" && !b) return json(res, 200, listGroups(db2));
+        if (method === "POST" && !b) {
+          const body = await readBody(req);
+          const g = createGroup(db2, body);
+          return json(res, 201, getGroupView(db2, g.id));
+        }
+        if (method === "GET" && !c) {
+          const g = getGroupView(db2, b);
+          return g ? json(res, 200, g) : json(res, 404, { error: "bundle not found" });
+        }
+        if ((method === "PATCH" || method === "PUT") && !c) {
+          const body = await readBody(req);
+          const g = updateGroup(db2, b, body);
+          return json(res, 200, getGroupView(db2, g.id));
+        }
+        if (method === "POST" && c === "members") {
+          const body = await readBody(req);
+          await addMember(cfg2, db2, b, {
+            path: typeof body.path === "string" ? body.path : void 0,
+            asset_id: body.asset_id == null ? void 0 : Number(body.asset_id),
+            label: body.label == null ? void 0 : String(body.label),
+            order: body.order == null ? void 0 : Number(body.order)
+          });
+          return json(res, 200, getGroupView(db2, b));
+        }
+        if (method === "DELETE" && c === "members") {
+          await removeMember(cfg2, db2, b, { asset_id: intParam(parts[4], "asset id") });
+          return json(res, 200, getGroupView(db2, b));
+        }
+      } catch (e) {
+        if (e instanceof GroupError) throw new HttpError(/^no bundle|not found/.test(e.message) ? 404 : 400, e.message);
+        throw e;
+      }
+    }
+    if (method === "POST" && a === "check-inputs") {
+      const body = await readBody(req);
+      if (!Array.isArray(body.paths) || body.paths.some((p) => typeof p !== "string")) throw new HttpError(400, "paths must be an array of strings");
+      return json(res, 200, await checkInputs(cfg2, db2, body.paths));
+    }
+    if (a === "pins") {
+      if (method === "GET") return json(res, 200, listPins(db2, { cut: q("cut"), history: q("history") === "1" }));
+      if (method === "POST") {
+        const body = await readBody(req);
+        const cut = typeof body.cut === "string" && body.cut ? body.cut : null;
+        const stage = typeof body.stage === "string" ? body.stage : null;
+        if (!cut) throw new HttpError(400, "cut is required");
+        if (!stage || !STAGES.includes(stage)) throw new HttpError(400, `stage must be one of ${STAGES.join(", ")}`);
+        const assetId = intParam(String(body.asset_id), "asset_id");
+        if (!getAsset2(db2, assetId)) throw new HttpError(404, "asset not found");
+        return json(res, 201, addPin(db2, { cut, stage, asset_id: assetId, reason: body.reason == null ? null : String(body.reason) }));
+      }
+    }
+    if ((method === "GET" || method === "HEAD") && (a === "thumbs" || a === "files")) {
+      const asset = getAsset2(db2, intParam(b, "asset id"));
+      if (!asset) throw new HttpError(404, "asset not found");
+      if (a === "thumbs") {
+        if (!asset.thumb) throw new HttpError(404, "no thumbnail");
+        return sendFile(req, res, path7.join(paths2.thumbs, asset.thumb), "public, max-age=31536000, immutable");
+      }
+      if (!asset.path) throw new HttpError(404, "asset has no local file");
+      return sendFile(req, res, path7.resolve(cfg2.project, asset.path));
+    }
+    if (method === "POST" && a === "ingest") return json(res, 200, await scanInbox(cfg2, db2));
+    throw new HttpError(404, "not found");
+  }
+  function serveWeb(req, res, pathname) {
+    if (!fs6.existsSync(WEB_DIST)) {
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      res.end("shotlog server is running. Web viewer not built: run `npm run build -w @shotlog/web` (or use `npm run dev:web`).\n");
+      return;
+    }
+    const file = path7.resolve(WEB_DIST, "." + pathname);
+    const inside = file.startsWith(WEB_DIST + path7.sep) || file === WEB_DIST;
+    if (inside && fs6.existsSync(file) && fs6.statSync(file).isFile()) return sendFile(req, res, file);
+    return sendFile(req, res, path7.join(WEB_DIST, "index.html"));
+  }
+  return http.createServer((req, res) => {
+    route(req, res).catch((e) => {
+      const status = e instanceof HttpError ? e.status : 500;
+      if (status === 500) console.error("[shotlog]", e);
+      if (!res.headersSent) json(res, status, { error: e.message });
+      else res.end();
+    });
+  });
+}
+
+// packages/server/src/index.ts
+var cfg = loadConfig();
+if (!fs7.existsSync(cfg.project)) {
+  console.error(`[shotlog] project folder does not exist: ${cfg.project}`);
+  process.exit(1);
+}
+var paths = dataPaths(cfg);
+for (const d of [paths.thumbs, paths.inbox, paths.processed, paths.failed]) fs7.mkdirSync(d, { recursive: true });
+var db = openDb(paths.db);
+void backfillDurations(cfg, db);
+var stopWatch = watchInbox(cfg, db);
+var server = createServer(cfg, db);
+server.listen(cfg.port, cfg.host, () => {
+  console.log(`[shotlog] project ${cfg.project}`);
+  console.log(`[shotlog] inbox   ${paths.inbox}`);
+  console.log(`[shotlog] server  http://${cfg.host}:${cfg.port}`);
+});
+function shutdown() {
+  stopWatch();
+  server.close();
+  db.close();
+  process.exit(0);
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

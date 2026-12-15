@@ -51,8 +51,15 @@ const MIME: Record<string, string> = {
   ".ico": "image/x-icon",
 };
 
-/** Built web viewer: packages/web/dist (same relative spot from src/ and dist/). */
-const WEB_DIST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../web/dist");
+/**
+ * Built web viewer: SHOTLOG_WEB_DIR, else web/ next to this file (plugin
+ * bundle), else packages/web/dist (same relative spot from src/ and dist/).
+ */
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIST =
+  [process.env.SHOTLOG_WEB_DIR, path.join(HERE, "web"), path.resolve(HERE, "../../web/dist")].find(
+    (d): d is string => !!d && fs.existsSync(path.join(d, "index.html")),
+  ) ?? path.resolve(HERE, "../../web/dist");
 
 class HttpError extends Error {
   constructor(

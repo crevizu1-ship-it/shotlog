@@ -9,10 +9,11 @@
   "scripts": {
     "dev:server": "npm run dev -w @shotlog/server --",
     "dev:web": "npm run dev -w @shotlog/web",
-    "build": "npm run build --workspaces",
+    "build": "npm run build --workspaces && node scripts/bundle-plugin.mjs",
     "start": "npm run start -w @shotlog/server --",
     "test": "npm test -w @shotlog/server",
-    "demo": "node scripts/demo.mjs"
+    "demo": "node scripts/demo.mjs",
+    "bundle": "node scripts/bundle-plugin.mjs"
   },
   "engines": {
     "node": ">=22.5"

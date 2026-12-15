@@ -6,6 +6,20 @@ AI 영상·이미지 작업 중 생성한 모든 결과물을 자동으로 기�
 > 상태: 백엔드(자동 기록 저장소·인박스 수집·API) 동작. 웹 UI는 임시 목록.
 > 설계 문서: https://claude.ai/artifact/GtZ8hD7FnE9ALdrQnZ46md
 
+
+## 설치 (Claude Code 플러그인, 어느 컴퓨터든)
+
+필요: Node.js 22.5 이상 (`node -v`). 썸네일은 ffmpeg가 PATH에 있으면 만들어집니다 (없으면 썸네일 없이 기록만).
+
+Claude Code에서:
+```
+/plugin marketplace add crevizu1-ship-it/shotlog
+/plugin install shotlog@shotlog
+```
+설치 뒤 Claude Code를 다시 시작하고, 기록할 프로젝트 폴더에서 `/shotlog:shotlog 프로젝트이름` 을 실행하면 그 프로젝트가 켜지고 화면(`open_viewer`)이 열립니다. 켜지 않은 프로젝트에서는 아무것도 기록하지 않습니다.
+
+플러그인은 `plugin/` 의 번들(`mcp.mjs`, `server.mjs`, `web/`)로 돌아가서 npm install이 필요 없습니다. 코드를 고친 뒤에는 `npm run build` 로 번들을 다시 만들어 커밋합니다.
+
 ## 핵심 아이디어
 
 - **자동 기록**: Claude Code 훅/MCP로 생성 실행(run)을 `.shotlog/` SQLite에 자동 저장
@@ -184,7 +198,7 @@ npm run dev:web                            # Vite 개발 서버 (/api 는 7420�
 ## 프로젝트별로 켜기 (Claude 데스크톱 앱 등)
 
 shotlog MCP 도구는 켜 둔 프로젝트에서만 동작합니다. 등록된 프로젝트 이름(또는 `.shotlog/` 가 있는 폴더, 또는 `SHOTLOG_PROJECT`)이 없으면 아무것도 기록하지 않고 "not activated"만 돌려줍니다.
-- 등록부: `%USERPROFILE%\.shotlog\projects.json` (`{"projects": {"ai_idol": "D:/..."}}`)
+- 등록부: `%USERPROFILE%\.shotlog\projects.json` (`{"projects": {"my_video": "D:/projects/my_video"}}`)
 - 도구: `list_projects`, `register_project(name, folder)` (사용자가 켜 달라고 할 때만)
-- 데스크톱 앱처럼 MCP 서버가 앱 전체에 하나인 곳에서는, 그 프로젝트의 지침에 "shotlog 프로젝트: ai_idol" 처럼 적어 두면 Claude가 그 이름을 `project` 로 넘깁니다. 지침에 없는 프로젝트에서는 도구를 부르지 않습니다.
+- 데스크톱 앱처럼 MCP 서버가 앱 전체에 하나인 곳에서는, 그 프로젝트의 지침에 "shotlog 프로젝트: my_video" 처럼 적어 두면 Claude가 그 이름을 `project` 로 넘깁니다. 지침에 없는 프로젝트에서는 도구를 부르지 않습니다.
 
