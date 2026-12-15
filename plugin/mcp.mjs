@@ -36800,6 +36800,33 @@ CREATE TABLE IF NOT EXISTS annotation (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS annotation_asset ON annotation(asset_id, created_at);
+
+-- Which cut a run is shown in when that differs from run.cut (run.cut itself is never changed).
+CREATE TABLE IF NOT EXISTS run_assign (
+  run_id     INTEGER PRIMARY KEY REFERENCES run(id),
+  cut        TEXT NOT NULL,
+  reason     TEXT,
+  confidence TEXT CHECK (confidence IN ('high','medium','low')),
+  created_at TEXT NOT NULL
+);
+
+-- A labeled box around related takes in one cut's list (like a Blueprint comment box).
+CREATE TABLE IF NOT EXISTS take_group (
+  id         INTEGER PRIMARY KEY,
+  cut        TEXT NOT NULL,
+  label      TEXT NOT NULL,
+  color      TEXT,
+  collapsed  INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL CHECK (created_by IN ('user','claude','auto')),
+  created_at TEXT NOT NULL
+);
+-- A take (one output of a run) is in at most one group.
+CREATE TABLE IF NOT EXISTS take_group_member (
+  group_id INTEGER NOT NULL REFERENCES take_group(id) ON DELETE CASCADE,
+  run_id   INTEGER NOT NULL REFERENCES run(id),
+  idx      INTEGER NOT NULL,
+  PRIMARY KEY (run_id, idx)
+);
 `;
 function migrate(db) {
   const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
@@ -37408,10 +37435,12 @@ function promptParts(prompt) {
 function producedByMap(db) {
   const m = /* @__PURE__ */ new Map();
   const rows = db.prepare(
-    `SELECT o.asset_id, o.run_id, o.take_no, r.cut FROM run_output o JOIN run r ON r.id = o.run_id
+    `SELECT o.asset_id, o.run_id, o.take_no, r.cut,
+              COALESCE((SELECT ra.cut FROM run_assign ra WHERE ra.run_id = r.id), r.cut) AS shown_in
+       FROM run_output o JOIN run r ON r.id = o.run_id
        WHERE o.run_id = (SELECT MIN(run_id) FROM run_output WHERE asset_id = o.asset_id)`
   ).all();
-  for (const r of rows) if (!m.has(r.asset_id)) m.set(r.asset_id, { run_id: r.run_id, cut: r.cut, take_no: r.take_no });
+  for (const r of rows) if (!m.has(r.asset_id)) m.set(r.asset_id, { run_id: r.run_id, cut: r.cut, take_no: r.take_no, shown_in: r.shown_in });
   return m;
 }
 function assetView(a, producedBy) {
@@ -37431,19 +37460,24 @@ function assetView(a, producedBy) {
     thumbUrl: a.thumb ? `/api/thumbs/${a.id}` : null,
     fileUrl: a.path ? `/api/files/${a.id}` : null,
     producedBy: p?.run_id ?? null,
-    producedTake: p ? { cut: p.cut, take_no: p.take_no } : null
+    producedTake: p ? { cut: p.cut, take_no: p.take_no, shown_in: p.shown_in } : null
   };
 }
+var EFF = "COALESCE((SELECT ra.cut FROM run_assign ra WHERE ra.run_id = r.id), r.cut)";
 function listRuns(db, f = {}) {
   const where = [];
   const args = [];
-  for (const k of ["cut", "model", "provider", "stage"]) {
+  if (f.cut) {
+    where.push(`${EFF} = ?`);
+    args.push(f.cut);
+  }
+  for (const k of ["model", "provider", "stage"]) {
     if (f[k]) {
       where.push(`${k} = ?`);
       args.push(f[k]);
     }
   }
-  let sql = `SELECT * FROM run ${where.length ? "WHERE " + where.join(" AND ") : ""}
+  let sql = `SELECT * FROM run r ${where.length ? "WHERE " + where.join(" AND ") : ""}
              ORDER BY COALESCE(started_at, created_at) DESC, id DESC`;
   if (f.limit) {
     sql += " LIMIT ?";
@@ -37515,14 +37549,21 @@ function naturalCompare(a, b) {
   return a.localeCompare(b, void 0, { numeric: true, sensitivity: "base" });
 }
 function takesFromRuns(db, cut, runs) {
-  const pins = listPins(db, { cut });
+  const pins = listPins(db);
+  const assign = db.prepare("SELECT cut, reason, confidence FROM run_assign WHERE run_id = ?");
+  const grp = db.prepare(
+    "SELECT g.id, g.label, g.color, g.collapsed FROM take_group_member m JOIN take_group g ON g.id = m.group_id WHERE m.run_id = ? AND m.idx = ?"
+  );
   const out = [];
   for (const r of runs) {
+    const own2 = r.cut ?? cut;
+    const a = assign.get(r.id);
     for (const o of r.outputs) {
       if (o.take_no == null) continue;
       const { index, take_no, ...asset } = o;
+      const g = grp.get(r.id, index);
       out.push({
-        cut,
+        cut: own2,
         take_no,
         run_id: r.id,
         index,
@@ -37543,12 +37584,15 @@ function takesFromRuns(db, cut, runs) {
         asset,
         inputs: r.inputs,
         groups: r.groups,
-        fixedFor: pins.filter((p) => p.asset_id === asset.id).map((p) => p.stage),
-        annotations: listAnnotations(db, asset.id)
+        fixedFor: pins.filter((p) => p.cut === own2 && p.asset_id === asset.id).map((p) => p.stage),
+        annotations: listAnnotations(db, asset.id),
+        origin: a && own2 !== cut ? { cut: own2, reason: a.reason, confidence: a.confidence } : null,
+        group: g ? { id: g.id, label: g.label, color: g.color, collapsed: !!g.collapsed } : null
       });
     }
   }
-  return out.sort((a, b) => a.take_no - b.take_no);
+  const t = (x) => x.started_at ?? x.created_at;
+  return out.sort((a, b) => a.cut === b.cut ? a.take_no - b.take_no : t(a) < t(b) ? -1 : t(a) > t(b) ? 1 : a.run_id - b.run_id);
 }
 function listTakes(db, cut) {
   return takesFromRuns(db, cut, listRuns(db, { cut }));
@@ -37568,13 +37612,15 @@ function takeNoOf(db, cut, assetId) {
 function listCuts(db) {
   const cuts = db.prepare(
     `SELECT c.id, c.title, c.created_at,
-              (SELECT COUNT(*) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = c.id) AS takes,
-              (SELECT COUNT(*) FROM run r WHERE r.cut = c.id) AS attempts,
-              (SELECT MAX(ro.take_no) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = c.id) AS last_take
+              (SELECT COUNT(*) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE ${EFF} = c.id) AS takes,
+              (SELECT COUNT(*) FROM run r WHERE ${EFF} = c.id) AS attempts,
+              (SELECT MAX(ro.take_no) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = c.id) AS last_take,
+              (SELECT COUNT(*) FROM run r WHERE r.cut = c.id) AS recorded,
+              (SELECT COUNT(*) FROM pin p WHERE p.cut = c.id) AS pinned
        FROM cut c`
   ).all();
   const pins = listPins(db);
-  return cuts.sort((a, b) => naturalCompare(a.id, b.id)).map((c) => {
+  return cuts.filter((c) => !(c.recorded > 0 && c.attempts === 0 && c.pinned === 0)).map(({ recorded: _r, pinned: _p, ...c }) => c).sort((a, b) => naturalCompare(a.id, b.id)).map((c) => {
     const fixed = {};
     let latest = null;
     for (const p of pins.filter((p2) => p2.cut === c.id)) {
@@ -37675,6 +37721,80 @@ function listGroups(db) {
 function getGroupView(db, ref) {
   const g = findGroup(db, ref);
   return g ? groupView(db, g) : null;
+}
+function listTakeGroups(db, cut) {
+  const gs = db.prepare(`SELECT * FROM take_group ${cut ? "WHERE cut = ?" : ""} ORDER BY id`).all(...cut ? [cut] : []);
+  const mem = db.prepare(
+    `SELECT r.cut, ro.take_no, m.run_id, m.idx FROM take_group_member m JOIN run r ON r.id = m.run_id
+     LEFT JOIN run_output ro ON ro.run_id = m.run_id AND ro.idx = m.idx WHERE m.group_id = ? ORDER BY COALESCE(r.started_at, r.created_at), m.run_id, m.idx`
+  );
+  return gs.map((g) => ({
+    ...g,
+    collapsed: !!g.collapsed,
+    takes: mem.all(g.id).map((t) => ({
+      cut: t.cut,
+      take_no: t.take_no,
+      run_id: t.run_id,
+      index: t.idx
+    }))
+  }));
+}
+function takeKey(db, cut, takeNo) {
+  const r = db.prepare("SELECT ro.run_id, ro.idx FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = ? AND ro.take_no = ?").get(cut, takeNo);
+  if (!r) throw new Error(`no take ${takeNo} in ${cut}`);
+  return r;
+}
+function createTakeGroup(db, g) {
+  const label = g.label.trim();
+  if (!label) throw new Error("label is empty");
+  const id = Number(
+    db.prepare("INSERT INTO take_group (cut, label, color, created_by, created_at) VALUES (?, ?, ?, ?, ?)").run(g.cut, label, g.color ?? null, g.created_by ?? "claude", now()).lastInsertRowid
+  );
+  if (g.takes?.length) setTakeGroup(db, g.takes, id);
+  return listTakeGroups(db).find((x) => x.id === id);
+}
+function updateTakeGroup(db, id, p) {
+  const sets = [];
+  const args = [];
+  if (p.label !== void 0) {
+    if (!p.label.trim()) throw new Error("label is empty");
+    sets.push("label = ?");
+    args.push(p.label.trim());
+  }
+  if (p.color !== void 0) {
+    sets.push("color = ?");
+    args.push(p.color);
+  }
+  if (p.collapsed !== void 0) {
+    sets.push("collapsed = ?");
+    args.push(p.collapsed ? 1 : 0);
+  }
+  if (sets.length) db.prepare(`UPDATE take_group SET ${sets.join(", ")} WHERE id = ?`).run(...args, id);
+  return listTakeGroups(db).find((x) => x.id === id) ?? null;
+}
+function setTakeGroup(db, takes, groupId) {
+  if (groupId != null && !db.prepare("SELECT 1 FROM take_group WHERE id = ?").get(groupId)) throw new Error(`no take group ${groupId}`);
+  let n = 0;
+  for (const t of takes) {
+    const k = takeKey(db, t.cut, t.take_no);
+    db.prepare("DELETE FROM take_group_member WHERE run_id = ? AND idx = ?").run(k.run_id, k.idx);
+    if (groupId != null) db.prepare("INSERT INTO take_group_member (group_id, run_id, idx) VALUES (?, ?, ?)").run(groupId, k.run_id, k.idx);
+    n++;
+  }
+  return n;
+}
+function deleteTakeGroup(db, id) {
+  db.prepare("DELETE FROM take_group_member WHERE group_id = ?").run(id);
+  return db.prepare("DELETE FROM take_group WHERE id = ?").run(id).changes > 0;
+}
+function assignRun(db, runId, cut, reason, confidence) {
+  if (!db.prepare("SELECT 1 FROM run WHERE id = ?").get(runId)) throw new Error(`no run ${runId}`);
+  if (cut == null) return void db.prepare("DELETE FROM run_assign WHERE run_id = ?").run(runId);
+  db.prepare("INSERT OR IGNORE INTO cut (id, created_at) VALUES (?, ?)").run(cut, now());
+  db.prepare(
+    `INSERT INTO run_assign (run_id, cut, reason, confidence, created_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(run_id) DO UPDATE SET cut = excluded.cut, reason = excluded.reason, confidence = excluded.confidence`
+  ).run(runId, cut, reason ?? null, confidence ?? null, now());
 }
 
 // packages/server/src/viewer.ts
@@ -37881,6 +38001,65 @@ server.registerTool(
     inputSchema: { project: projectArg, cut: external_exports.string() }
   },
   wrap(({ project: p, cut }) => listTakes(project(p).db, cut).map(takeSummary))
+);
+var takeRef = external_exports.object({ cut: external_exports.string().describe("The cut the take was recorded under"), take: external_exports.number().int().positive() });
+server.registerTool(
+  "take_group",
+  {
+    description: OPT_IN + `Boxes that group related takes inside one cut's list (like comment boxes in a node editor), e.g. "\uC190 \uC218\uC815 \uC2DC\uB3C4". action list | create (cut, label, color?, takes?) | update (id, label?, color?, collapsed?) | add (id, takes) | remove (takes: out of any box) | delete (id; the takes stay). Create or change boxes only when the user asks.`,
+    inputSchema: {
+      project: projectArg,
+      action: external_exports.enum(["list", "create", "update", "add", "remove", "delete"]),
+      id: external_exports.number().int().positive().optional(),
+      cut: external_exports.string().optional(),
+      label: external_exports.string().optional(),
+      color: external_exports.string().optional().describe("CSS colour, e.g. #4a7fd6"),
+      collapsed: external_exports.boolean().optional(),
+      takes: external_exports.array(takeRef).optional()
+    }
+  },
+  wrap(({ project: p, action, id, cut, label, color, collapsed, takes }) => {
+    const { db } = project(p);
+    const ts = (takes ?? []).map((t) => ({ cut: t.cut, take_no: t.take }));
+    const need = (v, n) => {
+      if (v === void 0) throw new Error(`${n} is required for ${action}`);
+      return v;
+    };
+    switch (action) {
+      case "list":
+        return listTakeGroups(db, cut);
+      case "create":
+        return createTakeGroup(db, { cut: need(cut, "cut"), label: need(label, "label"), color, created_by: "claude", takes: ts });
+      case "update":
+        return updateTakeGroup(db, need(id, "id"), { label, color, collapsed });
+      case "add":
+        return { moved: setTakeGroup(db, ts, need(id, "id")) };
+      case "remove":
+        return { moved: setTakeGroup(db, ts, null) };
+      case "delete":
+        return { deleted: deleteTakeGroup(db, need(id, "id")) };
+    }
+  })
+);
+server.registerTool(
+  "show_in_cut",
+  {
+    description: OPT_IN + "Show a take recorded under one name (e.g. join_part1) in a cut's list (e.g. cut_001), or back where it was recorded with cut omitted. The recorded name is kept and shown as a tag. Use only when the user asks or confirms which cut it belongs to.",
+    inputSchema: {
+      project: projectArg,
+      take: takeRef,
+      to_cut: external_exports.string().optional(),
+      reason: external_exports.string().optional(),
+      confidence: external_exports.enum(["high", "medium", "low"]).optional()
+    }
+  },
+  wrap(({ project: p, take, to_cut, reason, confidence }) => {
+    const { db } = project(p);
+    const t = getTake(db, take.cut, take.take);
+    if (!t) throw new Error(`no take ${take.take} in ${take.cut}`);
+    assignRun(db, t.run_id, to_cut ?? null, reason, confidence);
+    return { run_id: t.run_id, recorded_as: take.cut, shown_in: to_cut ?? take.cut };
+  })
 );
 server.registerTool(
   "get_take",

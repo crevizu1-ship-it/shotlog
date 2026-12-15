@@ -14,7 +14,23 @@ import { openDb, type DB } from "./db.js";
 import { writeAndIngest } from "./ingest.js";
 import { checkInputs } from "./inspect.js";
 import { addMember, createGroup, GROUP_KINDS, removeMember, updateGroup } from "./groups.js";
-import { addAnnotation, getAsset, getGroupView, getTake, listCuts, listGroups, listTakes, setFixed, type TakeView } from "./query.js";
+import {
+  addAnnotation,
+  assignRun,
+  createTakeGroup,
+  deleteTakeGroup,
+  getAsset,
+  getGroupView,
+  getTake,
+  listCuts,
+  listGroups,
+  listTakeGroups,
+  listTakes,
+  setFixed,
+  setTakeGroup,
+  updateTakeGroup,
+  type TakeView,
+} from "./query.js";
 import { ORIGINS, PROVIDERS, ROLES, STAGES } from "./types.js";
 import { openBrowser, startViewer } from "./viewer.js";
 import { NotActivated, readRegistry, registerProject, registryFile, resolveProject } from "./registry.js";
@@ -140,6 +156,75 @@ server.registerTool(
     inputSchema: { project: projectArg, cut: z.string() },
   },
   wrap(({ project: p, cut }) => listTakes(project(p).db, cut).map(takeSummary)),
+);
+
+const takeRef = z.object({ cut: z.string().describe("The cut the take was recorded under"), take: z.number().int().positive() });
+
+server.registerTool(
+  "take_group",
+  {
+    description:
+      OPT_IN +
+      "Boxes that group related takes inside one cut's list (like comment boxes in a node editor), e.g. \"손 수정 시도\". " +
+      "action list | create (cut, label, color?, takes?) | update (id, label?, color?, collapsed?) | add (id, takes) | remove (takes: out of any box) | delete (id; the takes stay). " +
+      "Create or change boxes only when the user asks.",
+    inputSchema: {
+      project: projectArg,
+      action: z.enum(["list", "create", "update", "add", "remove", "delete"]),
+      id: z.number().int().positive().optional(),
+      cut: z.string().optional(),
+      label: z.string().optional(),
+      color: z.string().optional().describe("CSS colour, e.g. #4a7fd6"),
+      collapsed: z.boolean().optional(),
+      takes: z.array(takeRef).optional(),
+    },
+  },
+  wrap(({ project: p, action, id, cut, label, color, collapsed, takes }) => {
+    const { db } = project(p);
+    const ts = (takes ?? []).map((t) => ({ cut: t.cut, take_no: t.take }));
+    const need = <T,>(v: T | undefined, n: string): T => {
+      if (v === undefined) throw new Error(`${n} is required for ${action}`);
+      return v;
+    };
+    switch (action) {
+      case "list":
+        return listTakeGroups(db, cut);
+      case "create":
+        return createTakeGroup(db, { cut: need(cut, "cut"), label: need(label, "label"), color, created_by: "claude", takes: ts });
+      case "update":
+        return updateTakeGroup(db, need(id, "id"), { label, color, collapsed });
+      case "add":
+        return { moved: setTakeGroup(db, ts, need(id, "id")) };
+      case "remove":
+        return { moved: setTakeGroup(db, ts, null) };
+      case "delete":
+        return { deleted: deleteTakeGroup(db, need(id, "id")) };
+    }
+  }),
+);
+
+server.registerTool(
+  "show_in_cut",
+  {
+    description:
+      OPT_IN +
+      "Show a take recorded under one name (e.g. join_part1) in a cut's list (e.g. cut_001), or back where it was recorded with cut omitted. " +
+      "The recorded name is kept and shown as a tag. Use only when the user asks or confirms which cut it belongs to.",
+    inputSchema: {
+      project: projectArg,
+      take: takeRef,
+      to_cut: z.string().optional(),
+      reason: z.string().optional(),
+      confidence: z.enum(["high", "medium", "low"]).optional(),
+    },
+  },
+  wrap(({ project: p, take, to_cut, reason, confidence }) => {
+    const { db } = project(p);
+    const t = getTake(db, take.cut, take.take);
+    if (!t) throw new Error(`no take ${take.take} in ${take.cut}`);
+    assignRun(db, t.run_id, to_cut ?? null, reason, confidence);
+    return { run_id: t.run_id, recorded_as: take.cut, shown_in: to_cut ?? take.cut };
+  }),
 );
 
 server.registerTool(

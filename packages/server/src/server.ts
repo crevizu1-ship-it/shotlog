@@ -22,6 +22,11 @@ import {
   listPins,
   listRuns,
   listTakes,
+  listTakeGroups,
+  updateTakeGroup,
+  createTakeGroup,
+  setTakeGroup,
+  deleteTakeGroup,
   setFixed,
   setNote,
   ValidationError,
@@ -221,6 +226,44 @@ export function createServer(cfg: Config, db: DB) {
     if (method === "DELETE" && a === "annotations") {
       if (!deleteAnnotation(db, intParam(b, "annotation id"))) throw new HttpError(404, "annotation not found");
       return json(res, 200, { ok: true });
+    }
+
+    if (a === "take-groups") {
+      if (method === "GET" && !b) return json(res, 200, listTakeGroups(db, url.searchParams.get("cut") ?? undefined));
+      const takesOf = (body: Record<string, unknown>) =>
+        (Array.isArray(body.takes) ? body.takes : []).map((t) => {
+          const o = t as { cut?: unknown; take_no?: unknown };
+          return { cut: String(o.cut), take_no: Number(o.take_no) };
+        });
+      if (method === "POST" && !b) {
+        const body = await readBody(req);
+        const g = createTakeGroup(db, {
+          cut: String(body.cut ?? ""),
+          label: String(body.label ?? ""),
+          color: body.color == null ? null : String(body.color),
+          created_by: "user",
+          takes: takesOf(body),
+        });
+        return json(res, 201, g);
+      }
+      if (method === "POST" && b === "ungroup") {
+        const body = await readBody(req);
+        return json(res, 200, { moved: setTakeGroup(db, takesOf(body), null) });
+      }
+      if (method === "POST" && b && c === "takes") {
+        const body = await readBody(req);
+        return json(res, 200, { moved: setTakeGroup(db, takesOf(body), intParam(b, "take group id")) });
+      }
+      if (method === "DELETE" && b && !c) return json(res, 200, { deleted: deleteTakeGroup(db, intParam(b, "take group id")) });
+      if ((method === "PATCH" || method === "PUT") && b && !c) {
+        const body = await readBody(req);
+        const g = updateTakeGroup(db, intParam(b, "take group id"), {
+          label: typeof body.label === "string" ? body.label : undefined,
+          color: body.color === undefined ? undefined : body.color == null ? null : String(body.color),
+          collapsed: typeof body.collapsed === "boolean" ? body.collapsed : undefined,
+        });
+        return g ? json(res, 200, g) : json(res, 404, { error: "take group not found" });
+      }
     }
 
     if (a === "groups") {

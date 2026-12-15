@@ -10,7 +10,18 @@ import { openDb, type DB } from "../src/db.js";
 import { ingestSidecar } from "../src/ingest.js";
 import { checkInputs } from "../src/inspect.js";
 import { promptParts } from "../src/prompt.js";
-import { addAnnotation, getTake, listCuts, listTakes, setFixed, ValidationError } from "../src/query.js";
+import {
+  addAnnotation,
+  assignRun,
+  createTakeGroup,
+  deleteTakeGroup,
+  getTake,
+  listCuts,
+  listTakes,
+  setFixed,
+  updateTakeGroup,
+  ValidationError,
+} from "../src/query.js";
 
 const FIXTURE = path.resolve(import.meta.dirname, "../../../fixtures/sample-project");
 const SERVER_DIR = path.resolve(import.meta.dirname, "..");
@@ -50,6 +61,29 @@ test("takes are numbered per cut in order", () => {
   ]);
   assert.equal(getTake(db, "cut01", 3)?.refeed, true);
   assert.equal(getTake(db, "cut01", 9), null);
+});
+
+test("a take shown in another cut keeps its recorded name; take boxes", () => {
+  const t = getTake(db, "cut02", 1)!;
+  const before = listCuts(db).find((c) => c.id === "cut02")!.takes;
+  assignRun(db, t.run_id, "cut01", "test", "high");
+  const shown = listTakes(db, "cut01").filter((x) => x.origin);
+  assert.ok(shown.length >= 1);
+  assert.equal(shown[0].cut, "cut02");
+  assert.equal(shown[0].origin?.cut, "cut02");
+  assert.equal(getTake(db, "cut02", 1)?.cut, "cut02");
+  assert.ok((listCuts(db).find((c) => c.id === "cut02")?.takes ?? 0) < before);
+
+  const g = createTakeGroup(db, { cut: "cut01", label: "손 수정 시도", takes: [{ cut: "cut01", take_no: 1 }, { cut: "cut01", take_no: 2 }] });
+  assert.equal(g.takes.length, 2);
+  assert.equal(listTakes(db, "cut01").find((x) => x.cut === "cut01" && x.take_no === 2)?.group?.label, "손 수정 시도");
+  assert.equal(updateTakeGroup(db, g.id, { collapsed: true })?.collapsed, true);
+  assert.throws(() => createTakeGroup(db, { cut: "cut01", label: " " }));
+
+  deleteTakeGroup(db, g.id);
+  assignRun(db, t.run_id, null);
+  assert.equal(listTakes(db, "cut01").filter((x) => x.origin).length, 0);
+  assert.equal(listTakes(db, "cut01").find((x) => x.take_no === 2)?.group, null);
 });
 
 test("cuts come in natural order with their fixed take", () => {
@@ -154,6 +188,8 @@ test("MCP server over stdio: log_run, list_takes, add_note, set_fixed", async ()
       "register_project",
       "remove_group_member",
       "set_fixed",
+      "show_in_cut",
+      "take_group",
       "update_group",
     ]);
 

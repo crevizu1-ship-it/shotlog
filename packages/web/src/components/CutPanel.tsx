@@ -1,9 +1,16 @@
-import type { Take } from "../api";
+import { useState } from "react";
+import { api, type Take } from "../api";
 import { usePersisted } from "../hooks";
-import { cutLabel } from "../util";
+import { cutLabel, shortTime } from "../util";
 import { TakeRow } from "./TakeRow";
 
-/** The takes of one cut, oldest first, opened from the timeline's ▼. */
+/** Box colours for take groups (Blueprint comment style). */
+export const GROUP_COLORS = ["#3FB8A9", "#E8A04A", "#8C7BFF", "#5A9BEF", "#E0697A", "#8FBF5A"];
+const DEFAULT_COLOR = GROUP_COLORS[0];
+
+type Row = { take: Take } | { group: NonNullable<Take["group"]>; takes: Take[] };
+
+/** The takes of one cut in one time-ordered list; related takes sit in labeled boxes placed at their first take. */
 export function CutPanel({ cut, takes, selected, onSelect, onChanged, onJumpGroup, onClose }: {
   cut: string;
   takes: Take[] | undefined;
@@ -15,14 +22,41 @@ export function CutPanel({ cut, takes, selected, onSelect, onChanged, onJumpGrou
 }) {
   const [order, setOrder] = usePersisted<"old" | "new">("takeOrder", "old");
   const t0 = (t: Take) => Date.parse(t.started_at ?? t.created_at) || 0;
-  const sorted = takes && [...takes].sort((a, b) => (order === "old" ? 1 : -1) * (t0(a) - t0(b) || a.take_no - b.take_no));
+  const sorted = takes && [...takes].sort((a, b) => (order === "old" ? 1 : -1) * (t0(a) - t0(b) || a.run_id - b.run_id || a.index - b.index));
+  const rows: Row[] = [];
+  const boxes = new Map<number, Row & { takes: Take[] }>();
+  for (const t of sorted ?? []) {
+    if (!t.group) {
+      rows.push({ take: t });
+      continue;
+    }
+    const box = boxes.get(t.group.id);
+    if (box) box.takes.push(t);
+    else {
+      const b = { group: t.group, takes: [t] };
+      boxes.set(t.group.id, b);
+      rows.push(b);
+    }
+  }
+  const mine = (sorted ?? []).filter((t) => selected.has(`${t.cut}/${t.take_no}`));
+  const row = (t: Take) => (
+    <TakeRow
+      key={`${t.run_id}-${t.index}`}
+      take={t}
+      showOrigin={t.cut !== cut}
+      checked={selected.has(`${t.cut}/${t.take_no}`)}
+      onCheck={(v) => onSelect(t, v)}
+      onChanged={onChanged}
+      onJumpGroup={onJumpGroup}
+    />
+  );
   return (
     <section className="cut-panel" aria-label={`${cutLabel(cut)} 테이크 목록`} id={`panel-${cut}`}>
       <header>
         <h2>
           {cutLabel(cut)} · 테이크 {takes?.length ?? "…"}개
         </h2>
-        <span className="dim">체크해서 비교 · 펼치면 프롬프트와 설정</span>
+        <span className="dim">시간순 · 관련된 테이크는 상자로 묶기 · 상자 머리를 누르면 접힘</span>
         <div className="spacer" />
         <div role="group" aria-label="테이크 정렬" className="seg-group">
           <button type="button" className={`seg${order === "old" ? " on" : ""}`} aria-pressed={order === "old"} onClick={() => setOrder("old")}>
@@ -32,22 +66,111 @@ export function CutPanel({ cut, takes, selected, onSelect, onChanged, onJumpGrou
             최신 순
           </button>
         </div>
+        <button
+          type="button"
+          className="btn ghost"
+          disabled={!mine.length}
+          title={mine.length ? "" : "테이크를 체크한 뒤 누르세요"}
+          onClick={async () => {
+            const label = prompt("상자 이름", "새 그룹");
+            if (!label?.trim()) return;
+            await api.createTakeGroup(cut, label.trim(), DEFAULT_COLOR, mine.map((t) => ({ cut: t.cut, take_no: t.take_no })));
+            mine.forEach((t) => onSelect(t, false));
+            onChanged();
+          }}
+        >
+          ＋ 선택한 것 묶기{mine.length ? ` (${mine.length})` : ""}
+        </button>
         <button type="button" className="btn ghost" onClick={onClose}>
           닫기
         </button>
       </header>
       {!takes && <p className="dim">불러오는 중…</p>}
       {takes?.length === 0 && <p className="dim">아직 테이크가 없습니다.</p>}
-      {sorted?.map((t) => (
-        <TakeRow
-          key={`${t.run_id}-${t.index}`}
-          take={t}
-          checked={selected.has(`${t.cut}/${t.take_no}`)}
-          onCheck={(v) => onSelect(t, v)}
-          onChanged={onChanged}
-          onJumpGroup={onJumpGroup}
-        />
-      ))}
+      {rows.map((r) => ("take" in r ? row(r.take) : <GroupBox key={`g${r.group.id}`} group={r.group} takes={r.takes} cut={cut} onChanged={onChanged} row={row} />))}
+    </section>
+  );
+}
+
+function GroupBox({ group, takes, cut, onChanged, row }: {
+  group: NonNullable<Take["group"]>;
+  takes: Take[];
+  cut: string;
+  onChanged: () => void;
+  row: (t: Take) => React.ReactNode;
+}) {
+  const [collapsed, setCollapsed] = useState(group.collapsed);
+  const [menu, setMenu] = useState(false);
+  const color = group.color ?? DEFAULT_COLOR;
+  const times = takes.map((t) => t.started_at ?? t.created_at).sort();
+  const [first, last] = [shortTime(times[0]), shortTime(times[times.length - 1])];
+  const sameDay = first.split(" ")[0] === last.split(" ")[0];
+  const span = !times.length ? "" : first === last ? first : `${first}~${sameDay ? last.split(" ")[1] : last}`;
+  const origins = [...new Set(takes.filter((t) => t.cut !== cut).map((t) => t.cut))];
+  const toggle = async () => {
+    setCollapsed(!collapsed);
+    await api.updateTakeGroup(group.id, { collapsed: !collapsed });
+  };
+  return (
+    <section className="take-box" style={{ ["--box" as string]: color }} aria-label={`그룹 ${group.label}`}>
+      <header>
+        <button type="button" className="box-toggle" aria-expanded={!collapsed} onClick={toggle}>
+          <span aria-hidden="true">{collapsed ? "▸" : "▾"}</span> <strong>{group.label}</strong>
+          <span className="box-meta">
+            테이크 {takes.length}개 · {span}
+          </span>
+        </button>
+        <div className="spacer" />
+        {origins.length > 0 && <span className="box-origin">원래 이름: {origins.join(", ")}</span>}
+        <button type="button" className="box-edit" aria-label="그룹 이름·색 바꾸기" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+          ⋯
+        </button>
+        {menu && (
+          <div className="box-menu" role="dialog" aria-label="그룹 편집">
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={async () => {
+                const label = prompt("상자 이름", group.label);
+                if (!label?.trim()) return;
+                await api.updateTakeGroup(group.id, { label: label.trim() });
+                setMenu(false);
+                onChanged();
+              }}
+            >
+              이름 바꾸기
+            </button>
+            <div className="swatches" role="group" aria-label="색">
+              {GROUP_COLORS.map((c) => (
+                <button
+                  type="button"
+                  key={c}
+                  className={`swatch${c === color ? " on" : ""}`}
+                  style={{ background: c }}
+                  aria-label={`색 ${c}`}
+                  aria-pressed={c === color}
+                  onClick={async () => {
+                    await api.updateTakeGroup(group.id, { color: c });
+                    onChanged();
+                  }}
+                />
+              ))}
+            </div>
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={async () => {
+                if (!confirm(`'${group.label}' 상자를 풉니다. 테이크는 그대로 남아요.`)) return;
+                await api.deleteTakeGroup(group.id);
+                onChanged();
+              }}
+            >
+              묶음 풀기
+            </button>
+          </div>
+        )}
+      </header>
+      {!collapsed && <div className="box-body">{takes.map(row)}</div>}
     </section>
   );
 }

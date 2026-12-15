@@ -11,10 +11,12 @@ interface Props {
   onCheck: (v: boolean) => void;
   onChanged: () => void;
   onJumpGroup: (groupId: number) => void;
+  /** Show the name it was recorded under (it was traced to this cut). */
+  showOrigin?: boolean;
 }
 
 /** One take of a cut (row in the take list). Reusable by a later vertical 콘티북 view. */
-export function TakeRow({ take, checked, onCheck, onChanged, onJumpGroup }: Props) {
+export function TakeRow({ take, checked, onCheck, onChanged, onJumpGroup, showOrigin }: Props) {
   const [open, setOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<number[]>([]);
   const fixed = take.fixedFor.length > 0;
@@ -55,6 +57,14 @@ export function TakeRow({ take, checked, onCheck, onChanged, onJumpGroup }: Prop
           <strong>
             {fixed ? "★ " : ""}테이크 {take.take_no}
           </strong>
+          {showOrigin && (
+            <span
+              className="pill origin"
+              title={`원래 '${take.cut}'으로 기록됨${take.origin?.reason ? " · " + take.origin.reason : ""}${take.origin?.confidence ? " · 확신도 " + take.origin.confidence : ""}`}
+            >
+              {take.cut}
+            </span>
+          )}
           <span className="src">
             {providerName(take.provider)} · {take.model ?? "모델 미상"}
           </span>
@@ -98,7 +108,7 @@ export function TakeRow({ take, checked, onCheck, onChanged, onJumpGroup }: Prop
                 key={i.order}
                 className="ref-single link"
                 title={`${tip} · 테이크 ${src.take_no}로 이동`}
-                onClick={() => window.dispatchEvent(new CustomEvent("shotlog:focus-take", { detail: { cut: src.cut, take_no: src.take_no } }))}
+                onClick={() => window.dispatchEvent(new CustomEvent("shotlog:focus-take", { detail: { cut: src.cut, take_no: src.take_no, panel: src.shown_in ?? src.cut } }))}
               >
                 {inner}
               </button>

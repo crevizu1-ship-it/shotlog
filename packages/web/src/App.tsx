@@ -75,9 +75,13 @@ export function App() {
     }
   }, [data]);
 
-  const layout = useMemo(() => layoutClips(data?.cuts ?? [], mode, pps), [data?.cuts, mode, pps]);
+  // Only the cuts of the video (cut_001 …) go on the main timeline; other records sit in a strip below it.
+  const mainCuts = useMemo(() => (data?.cuts ?? []).filter((c) => isMainCut(c.id)), [data?.cuts]);
+  const otherCuts = useMemo(() => (data?.cuts ?? []).filter((c) => !isMainCut(c.id)), [data?.cuts]);
+  const takesTop = TAKES_Y + (otherCuts.length ? 44 : 0);
+  const layout = useMemo(() => layoutClips(mainCuts, mode, pps), [mainCuts, mode, pps]);
   const { total, estimated } = totalSeconds(layout);
-  const takeCount = data?.cuts.reduce((s, c) => s + c.takes, 0) ?? 0;
+  const takeCount = mainCuts.reduce((s, c) => s + c.takes, 0);
 
   // Bundles without a saved spot are laid out in a row above the timeline.
   const groups = useMemo(
@@ -99,12 +103,12 @@ export function App() {
   // A reference chip asks to show another take: open its cut if needed, then pan it to the middle.
   useEffect(() => {
     const onFocus = (e: Event) => {
-      const { cut, take_no } = (e as CustomEvent<{ cut: string; take_no: number }>).detail;
-      setExpanded((x) => (x.includes(cut) ? x : [...x, cut]));
+      const { cut, take_no, panel = cut } = (e as CustomEvent<{ cut: string; take_no: number; panel?: string }>).detail;
+      setExpanded((x) => (x.includes(panel) ? x : [...x, panel]));
       let tries = 0;
       const go = () => {
         const el = document.getElementById(`take-${cut}-${take_no}`);
-        if (!el) return void (tries++ < 20 && requestAnimationFrame(go));
+        if (!el) return void (tries++ < 40 && setTimeout(go, 100)); // the cut's takes may still be loading
         const r = el.getBoundingClientRect();
         const box = (el.closest(".canvas") ?? document.body).getBoundingClientRect();
         setView((v) => {
@@ -158,7 +162,7 @@ export function App() {
         <strong className="logo">shotlog</strong>
         <span className="dim">
           {data?.project ?? "…"} · {estimated ? "~" : ""}
-          {clock(total)} · 컷 {data?.cuts.length ?? 0} · 테이크 {takeCount}
+          {clock(total)} · 컷 {mainCuts.length} · 테이크 {takeCount}
           {data?.credits ? ` · 크레딧 ${data.credits}` : ""}
         </span>
         <div className="spacer" />
@@ -205,8 +209,24 @@ export function App() {
           ))}
           {!layout.length && data && <p className="dim">아직 기록된 컷이 없습니다. .shotlog/inbox 에 사이드카를 넣거나 Claude에게 log_run 을 부탁하세요.</p>}
         </div>
+        {otherCuts.length > 0 && (
+          <div className="other-strip" style={{ top: CLIP_TOTAL_H + 14, left: 0 }} role="group" aria-label="메인 타임라인 밖 기록">
+            <span className="dim">타임라인 밖 기록 (연결본·테스트 등):</span>
+            {otherCuts.map((c) => (
+              <button
+                type="button"
+                key={c.id}
+                className={`chip${expanded.includes(c.id) ? " on" : ""}`}
+                aria-pressed={expanded.includes(c.id)}
+                onClick={() => toggleCut(c.id)}
+              >
+                {c.id} ({c.takes})
+              </button>
+            ))}
+          </div>
+        )}
         {panels.length > 0 && (
-          <div className="panels" style={{ top: TAKES_Y }}>
+          <div className="panels" style={{ top: takesTop }}>
             {panels.map((c) => (
               <CutPanel
                 key={c.id}
@@ -235,4 +255,9 @@ export function App() {
       {comparing && compareTakes.length >= 2 && <Compare takes={compareTakes} onClose={() => setComparing(false)} onChanged={load} />}
     </div>
   );
+}
+
+/** A cut of the finished video: cut_001, cut01, cut1 … (not join_*, t01_* or misc). */
+function isMainCut(id: string): boolean {
+  return /^cut_?\d+$/i.test(id);
 }

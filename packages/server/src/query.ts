@@ -22,10 +22,10 @@ export interface AssetView {
   /** Earliest run that produced this asset, if any. */
   producedBy: number | null;
   /** The take that file is (cut + take number), when it was generated here. */
-  producedTake: { cut: string | null; take_no: number | null } | null;
+  producedTake: { cut: string | null; take_no: number | null; shown_in: string | null } | null;
 }
 
-type Produced = { run_id: number; cut: string | null; take_no: number | null };
+type Produced = { run_id: number; cut: string | null; take_no: number | null; shown_in: string | null };
 
 export interface RunView extends Omit<RunRow, "settings"> {
   settings: Record<string, unknown> | null;
@@ -45,11 +45,13 @@ function producedByMap(db: DB): Map<number, Produced> {
   const m = new Map<number, Produced>();
   const rows = db
     .prepare(
-      `SELECT o.asset_id, o.run_id, o.take_no, r.cut FROM run_output o JOIN run r ON r.id = o.run_id
+      `SELECT o.asset_id, o.run_id, o.take_no, r.cut,
+              COALESCE((SELECT ra.cut FROM run_assign ra WHERE ra.run_id = r.id), r.cut) AS shown_in
+       FROM run_output o JOIN run r ON r.id = o.run_id
        WHERE o.run_id = (SELECT MIN(run_id) FROM run_output WHERE asset_id = o.asset_id)`,
     )
-    .all() as { asset_id: number; run_id: number; take_no: number | null; cut: string | null }[];
-  for (const r of rows) if (!m.has(r.asset_id)) m.set(r.asset_id, { run_id: r.run_id, cut: r.cut, take_no: r.take_no });
+    .all() as { asset_id: number; run_id: number; take_no: number | null; cut: string | null; shown_in: string | null }[];
+  for (const r of rows) if (!m.has(r.asset_id)) m.set(r.asset_id, { run_id: r.run_id, cut: r.cut, take_no: r.take_no, shown_in: r.shown_in });
   return m;
 }
 
@@ -70,9 +72,12 @@ function assetView(a: AssetRow, producedBy: Map<number, Produced>): AssetView {
     thumbUrl: a.thumb ? `/api/thumbs/${a.id}` : null,
     fileUrl: a.path ? `/api/files/${a.id}` : null,
     producedBy: p?.run_id ?? null,
-    producedTake: p ? { cut: p.cut, take_no: p.take_no } : null,
+    producedTake: p ? { cut: p.cut, take_no: p.take_no, shown_in: p.shown_in } : null,
   };
 }
+
+/** Effective cut of a run: its assignment if any, else run.cut. */
+const EFF = "COALESCE((SELECT ra.cut FROM run_assign ra WHERE ra.run_id = r.id), r.cut)";
 
 export interface RunFilter {
   cut?: string;
@@ -86,13 +91,17 @@ export interface RunFilter {
 export function listRuns(db: DB, f: RunFilter = {}): RunView[] {
   const where: string[] = [];
   const args: (string | number)[] = [];
-  for (const k of ["cut", "model", "provider", "stage"] as const) {
+  if (f.cut) {
+    where.push(`${EFF} = ?`);
+    args.push(f.cut);
+  }
+  for (const k of ["model", "provider", "stage"] as const) {
     if (f[k]) {
       where.push(`${k} = ?`);
       args.push(f[k]!);
     }
   }
-  let sql = `SELECT * FROM run ${where.length ? "WHERE " + where.join(" AND ") : ""}
+  let sql = `SELECT * FROM run r ${where.length ? "WHERE " + where.join(" AND ") : ""}
              ORDER BY COALESCE(started_at, created_at) DESC, id DESC`;
   if (f.limit) {
     sql += " LIMIT ?";
@@ -238,6 +247,10 @@ export interface TakeView {
   groups: RunView["groups"];
   /** Stages for which this take is the current fixed (approved) one. */
   fixedFor: string[];
+  /** Set when the take was recorded under another name and is shown in this cut (run.cut stays as recorded). */
+  origin: { cut: string; reason: string | null; confidence: string | null } | null;
+  /** The take box it sits in, if any. */
+  group: { id: number; label: string; color: string | null; collapsed: boolean } | null;
   annotations: AnnotationView[];
 }
 
@@ -246,14 +259,21 @@ function naturalCompare(a: string, b: string) {
 }
 
 function takesFromRuns(db: DB, cut: string, runs: RunView[]): TakeView[] {
-  const pins = listPins(db, { cut });
+  const pins = listPins(db);
+  const assign = db.prepare("SELECT cut, reason, confidence FROM run_assign WHERE run_id = ?");
+  const grp = db.prepare(
+    "SELECT g.id, g.label, g.color, g.collapsed FROM take_group_member m JOIN take_group g ON g.id = m.group_id WHERE m.run_id = ? AND m.idx = ?",
+  );
   const out: TakeView[] = [];
   for (const r of runs) {
+    const own = r.cut ?? cut;
+    const a = assign.get(r.id) as { cut: string; reason: string | null; confidence: string | null } | undefined;
     for (const o of r.outputs) {
       if (o.take_no == null) continue;
       const { index, take_no, ...asset } = o;
+      const g = grp.get(r.id, index) as { id: number; label: string; color: string | null; collapsed: number } | undefined;
       out.push({
-        cut,
+        cut: own,
         take_no,
         run_id: r.id,
         index,
@@ -274,12 +294,15 @@ function takesFromRuns(db: DB, cut: string, runs: RunView[]): TakeView[] {
         asset,
         inputs: r.inputs,
         groups: r.groups,
-        fixedFor: pins.filter((p) => p.asset_id === asset.id).map((p) => p.stage),
+        fixedFor: pins.filter((p) => p.cut === own && p.asset_id === asset.id).map((p) => p.stage),
         annotations: listAnnotations(db, asset.id),
+        origin: a && own !== cut ? { cut: own, reason: a.reason, confidence: a.confidence } : null,
+        group: g ? { id: g.id, label: g.label, color: g.color, collapsed: !!g.collapsed } : null,
       });
     }
   }
-  return out.sort((a, b) => a.take_no - b.take_no);
+  const t = (x: TakeView) => x.started_at ?? x.created_at;
+  return out.sort((a, b) => (a.cut === b.cut ? a.take_no - b.take_no : t(a) < t(b) ? -1 : t(a) > t(b) ? 1 : a.run_id - b.run_id));
 }
 
 /** All takes of a cut, take 1 first. */
@@ -345,14 +368,28 @@ export function listCuts(db: DB): CutView[] {
   const cuts = db
     .prepare(
       `SELECT c.id, c.title, c.created_at,
-              (SELECT COUNT(*) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = c.id) AS takes,
-              (SELECT COUNT(*) FROM run r WHERE r.cut = c.id) AS attempts,
-              (SELECT MAX(ro.take_no) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = c.id) AS last_take
+              (SELECT COUNT(*) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE ${EFF} = c.id) AS takes,
+              (SELECT COUNT(*) FROM run r WHERE ${EFF} = c.id) AS attempts,
+              (SELECT MAX(ro.take_no) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = c.id) AS last_take,
+              (SELECT COUNT(*) FROM run r WHERE r.cut = c.id) AS recorded,
+              (SELECT COUNT(*) FROM pin p WHERE p.cut = c.id) AS pinned
        FROM cut c`,
     )
-    .all() as { id: string; title: string | null; created_at: string; takes: number; attempts: number; last_take: number | null }[];
+    .all() as {
+    id: string;
+    title: string | null;
+    created_at: string;
+    takes: number;
+    attempts: number;
+    last_take: number | null;
+    recorded: number;
+    pinned: number;
+  }[];
   const pins = listPins(db);
   return cuts
+    // A name whose records were all shown elsewhere has nothing left to show.
+    .filter((c) => !(c.recorded > 0 && c.attempts === 0 && c.pinned === 0))
+    .map(({ recorded: _r, pinned: _p, ...c }) => c)
     .sort((a, b) => naturalCompare(a.id, b.id))
     .map((c) => {
       const fixed: Record<string, FixedTake> = {};
@@ -519,4 +556,110 @@ export function listGroups(db: DB): GroupView[] {
 export function getGroupView(db: DB, ref: string | number): GroupView | null {
   const g = findGroup(db, ref);
   return g ? groupView(db, g) : null;
+}
+
+// ---- take groups and cut assignments ----
+
+export interface TakeGroupView {
+  id: number;
+  cut: string;
+  label: string;
+  color: string | null;
+  collapsed: boolean;
+  created_by: string;
+  created_at: string;
+  takes: { cut: string; take_no: number | null; run_id: number; index: number }[];
+}
+
+export function listTakeGroups(db: DB, cut?: string): TakeGroupView[] {
+  const gs = db
+    .prepare(`SELECT * FROM take_group ${cut ? "WHERE cut = ?" : ""} ORDER BY id`)
+    .all(...(cut ? [cut] : [])) as { id: number; cut: string; label: string; color: string | null; collapsed: number; created_by: string; created_at: string }[];
+  const mem = db.prepare(
+    `SELECT r.cut, ro.take_no, m.run_id, m.idx FROM take_group_member m JOIN run r ON r.id = m.run_id
+     LEFT JOIN run_output ro ON ro.run_id = m.run_id AND ro.idx = m.idx WHERE m.group_id = ? ORDER BY COALESCE(r.started_at, r.created_at), m.run_id, m.idx`,
+  );
+  return gs.map((g) => ({
+    ...g,
+    collapsed: !!g.collapsed,
+    takes: (mem.all(g.id) as { cut: string; take_no: number | null; run_id: number; idx: number }[]).map((t) => ({
+      cut: t.cut,
+      take_no: t.take_no,
+      run_id: t.run_id,
+      index: t.idx,
+    })),
+  }));
+}
+
+/** (run_id, idx) of a take named by its recorded cut and take number. */
+function takeKey(db: DB, cut: string, takeNo: number): { run_id: number; idx: number } {
+  const r = db
+    .prepare("SELECT ro.run_id, ro.idx FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = ? AND ro.take_no = ?")
+    .get(cut, takeNo) as { run_id: number; idx: number } | undefined;
+  if (!r) throw new Error(`no take ${takeNo} in ${cut}`);
+  return r;
+}
+
+export function createTakeGroup(
+  db: DB,
+  g: { cut: string; label: string; color?: string | null; created_by?: "user" | "claude" | "auto"; takes?: { cut: string; take_no: number }[] },
+): TakeGroupView {
+  const label = g.label.trim();
+  if (!label) throw new Error("label is empty");
+  const id = Number(
+    db
+      .prepare("INSERT INTO take_group (cut, label, color, created_by, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(g.cut, label, g.color ?? null, g.created_by ?? "claude", now()).lastInsertRowid,
+  );
+  if (g.takes?.length) setTakeGroup(db, g.takes, id);
+  return listTakeGroups(db).find((x) => x.id === id)!;
+}
+
+export function updateTakeGroup(db: DB, id: number, p: { label?: string; color?: string | null; collapsed?: boolean }): TakeGroupView | null {
+  const sets: string[] = [];
+  const args: (string | number | null)[] = [];
+  if (p.label !== undefined) {
+    if (!p.label.trim()) throw new Error("label is empty");
+    sets.push("label = ?");
+    args.push(p.label.trim());
+  }
+  if (p.color !== undefined) {
+    sets.push("color = ?");
+    args.push(p.color);
+  }
+  if (p.collapsed !== undefined) {
+    sets.push("collapsed = ?");
+    args.push(p.collapsed ? 1 : 0);
+  }
+  if (sets.length) db.prepare(`UPDATE take_group SET ${sets.join(", ")} WHERE id = ?`).run(...args, id);
+  return listTakeGroups(db).find((x) => x.id === id) ?? null;
+}
+
+/** Put takes in a group (or take them out with groupId null). */
+export function setTakeGroup(db: DB, takes: { cut: string; take_no: number }[], groupId: number | null): number {
+  if (groupId != null && !db.prepare("SELECT 1 FROM take_group WHERE id = ?").get(groupId)) throw new Error(`no take group ${groupId}`);
+  let n = 0;
+  for (const t of takes) {
+    const k = takeKey(db, t.cut, t.take_no);
+    db.prepare("DELETE FROM take_group_member WHERE run_id = ? AND idx = ?").run(k.run_id, k.idx);
+    if (groupId != null) db.prepare("INSERT INTO take_group_member (group_id, run_id, idx) VALUES (?, ?, ?)").run(groupId, k.run_id, k.idx);
+    n++;
+  }
+  return n;
+}
+
+export function deleteTakeGroup(db: DB, id: number): boolean {
+  db.prepare("DELETE FROM take_group_member WHERE group_id = ?").run(id);
+  return db.prepare("DELETE FROM take_group WHERE id = ?").run(id).changes > 0;
+}
+
+/** Show a run in another cut's list (null = back to where it was recorded). run.cut is not changed. */
+export function assignRun(db: DB, runId: number, cut: string | null, reason?: string | null, confidence?: "high" | "medium" | "low" | null) {
+  if (!db.prepare("SELECT 1 FROM run WHERE id = ?").get(runId)) throw new Error(`no run ${runId}`);
+  if (cut == null) return void db.prepare("DELETE FROM run_assign WHERE run_id = ?").run(runId);
+  db.prepare("INSERT OR IGNORE INTO cut (id, created_at) VALUES (?, ?)").run(cut, now());
+  db.prepare(
+    `INSERT INTO run_assign (run_id, cut, reason, confidence, created_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(run_id) DO UPDATE SET cut = excluded.cut, reason = excluded.reason, confidence = excluded.confidence`,
+  ).run(runId, cut, reason ?? null, confidence ?? null, now());
 }

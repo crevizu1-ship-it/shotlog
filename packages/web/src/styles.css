@@ -191,3 +191,18 @@ figure { margin: 0; font-size: 11px; color: #8a909c; display: flex; flex-directi
 .ref-single.link:hover .thumb { outline: 2px solid var(--accent); }
 .ref-src { font-size: 11px; color: #8ec7ff; }
 .take.flash { box-shadow: 0 0 0 4px var(--accent); transition: box-shadow 0.3s; }
+.take-box { border: 1.5px solid var(--box); border-radius: 10px; background: color-mix(in srgb, var(--box) 8%, transparent); }
+.take-box > header { display: flex; align-items: center; gap: 10px; padding: 7px 12px; background: color-mix(in srgb, var(--box) 22%, transparent); border-radius: 9px 9px 0 0; position: relative; font-size: 13px; }
+.box-toggle { background: none; border: 0; color: var(--text); font: inherit; display: flex; align-items: baseline; gap: 8px; padding: 0; cursor: pointer; }
+.box-meta, .box-origin { color: #b9bfca; font-size: 12px; }
+.box-edit { background: none; border: 1px solid transparent; color: var(--text); border-radius: 6px; padding: 0 8px; font-size: 16px; }
+.box-edit:hover { border-color: #3a3f4c; }
+.box-menu { position: absolute; right: 8px; top: 34px; z-index: 5; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.swatches { display: flex; gap: 6px; }
+.swatch { width: 20px; height: 20px; border-radius: 50%; border: 2px solid transparent; }
+.swatch.on { border-color: #fff; }
+.box-body { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.pill.origin { background: #2b2f38; color: #c9cdd6; font-family: ui-monospace, Consolas, monospace; }
+.other-strip { position: absolute; width: 1320px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
+.other-strip .chip { background: var(--panel2); border: 1px solid #2c3240; color: #c9cdd6; border-radius: 6px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.other-strip .chip.on { border-color: var(--accent); color: #fff; }

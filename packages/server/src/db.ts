@@ -127,6 +127,33 @@ CREATE TABLE IF NOT EXISTS annotation (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS annotation_asset ON annotation(asset_id, created_at);
+
+-- Which cut a run is shown in when that differs from run.cut (run.cut itself is never changed).
+CREATE TABLE IF NOT EXISTS run_assign (
+  run_id     INTEGER PRIMARY KEY REFERENCES run(id),
+  cut        TEXT NOT NULL,
+  reason     TEXT,
+  confidence TEXT CHECK (confidence IN ('high','medium','low')),
+  created_at TEXT NOT NULL
+);
+
+-- A labeled box around related takes in one cut's list (like a Blueprint comment box).
+CREATE TABLE IF NOT EXISTS take_group (
+  id         INTEGER PRIMARY KEY,
+  cut        TEXT NOT NULL,
+  label      TEXT NOT NULL,
+  color      TEXT,
+  collapsed  INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL CHECK (created_by IN ('user','claude','auto')),
+  created_at TEXT NOT NULL
+);
+-- A take (one output of a run) is in at most one group.
+CREATE TABLE IF NOT EXISTS take_group_member (
+  group_id INTEGER NOT NULL REFERENCES take_group(id) ON DELETE CASCADE,
+  run_id   INTEGER NOT NULL REFERENCES run(id),
+  idx      INTEGER NOT NULL,
+  PRIMARY KEY (run_id, idx)
+);
 `;
 
 /** Columns added after the first schema; applied to existing databases. */

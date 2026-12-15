@@ -14,7 +14,7 @@ export interface Asset {
   thumbUrl: string | null;
   fileUrl: string | null;
   producedBy: number | null;
-  producedTake: { cut: string | null; take_no: number | null } | null;
+  producedTake: { cut: string | null; take_no: number | null; shown_in: string | null } | null;
 }
 
 export type PromptToken = { type: "text"; text: string } | { type: "ref"; text: string; name: string };
@@ -70,6 +70,8 @@ export interface Take {
   inputs: Input[];
   groups: RunGroupRef[];
   fixedFor: string[];
+  origin: { cut: string; reason: string | null; confidence: string | null } | null;
+  group: { id: number; label: string; color: string | null; collapsed: boolean } | null;
   annotations: Annotation[];
 }
 
@@ -153,5 +155,9 @@ export const api = {
   addMarkup: (assetId: number, strokes: Stroke[], time_sec?: number | null) =>
     req<Annotation>("POST", `/api/assets/${assetId}/annotations`, { kind: "markup", strokes, time_sec: time_sec ?? null, author: "user" }),
   deleteAnnotation: (id: number) => req("DELETE", `/api/annotations/${id}`),
+  createTakeGroup: (cut: string, label: string, color: string, takes: { cut: string; take_no: number }[]) =>
+    req("POST", "/api/take-groups", { cut, label, color, takes }),
+  updateTakeGroup: (id: number, p: { label?: string; color?: string; collapsed?: boolean }) => req("PATCH", `/api/take-groups/${id}`, p),
+  deleteTakeGroup: (id: number) => req("DELETE", `/api/take-groups/${id}`),
   compare: (a: number, b: number) => req<Comparison>("GET", `/api/compare?a=${a}&b=${b}`),
 };
