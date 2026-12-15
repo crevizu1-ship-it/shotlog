@@ -39,6 +39,9 @@ export interface GroupRow {
   y: number | null;
   w: number | null;
   h: number | null;
+  /** Position of the box on the viewer canvas, set by dragging; null = placed automatically. */
+  ax: number | null;
+  ay: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -198,6 +201,21 @@ export async function unlinkSources(cfg: Config, db: DB, target: FileRef, source
   if (!sources?.length) db.prepare("DELETE FROM asset_source WHERE asset_id = ?").run(a.id);
   else for (const s of sources) db.prepare("DELETE FROM asset_source WHERE asset_id = ? AND source_id = ?").run(a.id, (await resolveAsset(cfg, db, s, "source_frame")).id);
   return a;
+}
+
+/** Put a bundle's box at a canvas position (null, null = back to automatic placement). */
+export function placeGroup(db: DB, ref: string | number, ax: number | null, ay: number | null): GroupRow {
+  const g = findGroup(db, ref);
+  if (!g) throw new GroupError(`no bundle ${ref}`);
+  for (const v of [ax, ay]) if (v != null && (typeof v !== "number" || !Number.isFinite(v))) throw new GroupError("position must be numbers");
+  if ((ax == null) !== (ay == null)) throw new GroupError("give both ax and ay, or neither");
+  db.prepare("UPDATE ref_group SET ax = ?, ay = ?, updated_at = ? WHERE id = ?").run(ax, ay, now(), g.id);
+  return findGroup(db, g.id)!;
+}
+
+/** Forget every dragged position: all boxes go back to automatic placement. */
+export function resetGroupPlaces(db: DB): number {
+  return Number(db.prepare("UPDATE ref_group SET ax = NULL, ay = NULL WHERE ax IS NOT NULL OR ay IS NOT NULL").run().changes);
 }
 
 export async function addMember(

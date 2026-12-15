@@ -1,4 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { api } from "../api";
+import { GRID } from "./Canvas";
 import type { Asset, Group, SourceNode } from "../api";
 import { usePersisted } from "../hooks";
 import { groupKindName } from "../util";
@@ -84,15 +86,95 @@ function Member({ m, h = H }: { m: Group["members"][number]; h?: number }) {
 const BIG = 8; // bundles with more files than this start folded
 const PEEK = 6;
 
-function AssetGroup({ g, highlight }: { g: Group; highlight: boolean }) {
+/** Position of an element in world units (the canvas's own coordinates). */
+function worldBox(el: Element) {
+  const w = document.querySelector(".world")!;
+  const wr = w.getBoundingClientRect();
+  const k = new DOMMatrixReadOnly(getComputedStyle(w).transform).a || 1; // the world has no size of its own; read its scale
+  const r = el.getBoundingClientRect();
+  return { x: (r.left - wr.left) / k, y: (r.top - wr.top) / k, w: r.width / k, h: r.height / k, k };
+}
+
+/** Snap to the grid, then step down cell by cell until the box no longer covers another box or the timeline. */
+function freeSpot(self: HTMLElement, x: number, y: number) {
+  const me = worldBox(self);
+  const others = Array.from(document.querySelectorAll(".asset-group, .timeline, .cut-panel")).filter((e) => e !== self && !self.contains(e)).map(worldBox);
+  let gx = Math.round(x / GRID) * GRID;
+  let gy = Math.round(y / GRID) * GRID;
+  const hits = (ax: number, ay: number) => others.some((o) => ax < o.x + o.w + 8 && ax + me.w + 8 > o.x && ay < o.y + o.h + 8 && ay + me.h + 8 > o.y);
+  for (let i = 0; i < 400 && hits(gx, gy); i++) gy += GRID;
+  return { x: gx, y: gy };
+}
+
+function AssetGroup({ g, highlight, onPlace }: { g: Group; highlight: boolean; onPlace: (g: Group, x: number, y: number) => void }) {
   const [open, setOpen] = usePersisted<boolean>(`assetGroup.${g.id}`, g.members.length <= BIG);
+  const [drag, setDrag] = useState(false);
   // Jumping to a bundle from a take opens it.
   useEffect(() => {
     if (highlight) setOpen(true);
   }, [highlight]);
+
+  // Drag the title bar to move the box (snaps to the grid); a click without moving folds it.
+  const down = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const head = e.currentTarget as HTMLElement;
+    const box = head.closest(".asset-group") as HTMLElement;
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const start = worldBox(box);
+    const canvas = document.querySelector(".canvas");
+    let moved = false;
+    head.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      const dx = (ev.clientX - sx) / start.k;
+      const dy = (ev.clientY - sy) / start.k;
+      if (!moved && Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) < 5) return;
+      if (!moved) {
+        moved = true;
+        setDrag(true);
+        canvas?.classList.add("snapping");
+      }
+      // Show where it will land: snapped to the grid while moving.
+      const sxw = Math.round((start.x + dx) / GRID) * GRID - start.x;
+      const syw = Math.round((start.y + dy) / GRID) * GRID - start.y;
+      box.style.translate = `${sxw}px ${syw}px`;
+    };
+    const up = (ev: PointerEvent) => {
+      head.removeEventListener("pointermove", move);
+      head.removeEventListener("pointerup", up);
+      head.removeEventListener("pointercancel", up);
+      canvas?.classList.remove("snapping");
+      if (!moved) {
+        setOpen((o) => !o);
+        return;
+      }
+      const spot = freeSpot(box, start.x + (ev.clientX - sx) / start.k, start.y + (ev.clientY - sy) / start.k);
+      box.style.translate = "";
+      setDrag(false);
+      onPlace(g, spot.x, spot.y);
+    };
+    head.addEventListener("pointermove", move);
+    head.addEventListener("pointerup", up);
+    head.addEventListener("pointercancel", up);
+  };
+
+  const placed = g.ax != null && g.ay != null;
   return (
-    <section id={`group-${g.id}`} className={`asset-group kind-${g.kind}${highlight ? " hl" : ""}${open ? "" : " folded"}`}>
-      <button type="button" className="asset-group-head" data-no-pan aria-expanded={open} onClick={() => setOpen(!open)} title={open ? "접기" : "펼치기"}>
+    <section
+      id={`group-${g.id}`}
+      className={`asset-group kind-${g.kind}${highlight ? " hl" : ""}${open ? "" : " folded"}${placed ? " placed" : ""}${drag ? " dragging" : ""}`}
+      style={placed ? { left: g.ax!, top: g.ay! } : undefined}
+    >
+      <button
+        type="button"
+        className="asset-group-head"
+        data-no-pan
+        aria-expanded={open}
+        onPointerDown={down}
+        onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setOpen(!open))}
+        title="누르면 접기/펼치기 · 끌면 옮기기 (격자에 맞춰짐)"
+      >
         <span aria-hidden="true">{open ? "▾" : "▸"}</span> ◆ <strong>{g.name}</strong>
         <span className="dim">
           {groupKindName(g.kind)} · 파일 {g.members.length} · 사용 {g.runs}회
@@ -117,18 +199,42 @@ function AssetGroup({ g, highlight }: { g: Group; highlight: boolean }) {
   );
 }
 
-/** Reference bundles on the canvas, to the left of the timeline (pans and zooms with it). */
-export function AssetArea({ groups, highlight, top }: { groups: Group[]; highlight: number | null; top: number }) {
+/**
+ * Reference bundles on the canvas, left of the timeline (pan and zoom with it). Boxes not yet moved
+ * stack in a column; a box dragged by its title bar stays where it was dropped (saved in the project).
+ */
+export function AssetArea({ groups, highlight, top, onChanged }: { groups: Group[]; highlight: number | null; top: number; onChanged: () => void }) {
   const sorted = [...groups].sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || a.name.localeCompare(b.name, "ko"));
+  const auto = sorted.filter((g) => g.ax == null || g.ay == null);
+  const placed = sorted.filter((g) => g.ax != null && g.ay != null);
+  const place = async (g: Group, x: number, y: number) => {
+    await api.placeGroup(g.id, x, y);
+    onChanged();
+  };
+  const reset = async () => {
+    if (!confirm("옮겨 둔 에셋 상자를 모두 처음 자리(타임라인 왼쪽 세로 줄)로 돌릴까요?")) return;
+    await api.resetGroupPlaces();
+    onChanged();
+  };
   return (
-    <div className="asset-area" style={{ left: -ASSET_AREA_W - 80, top, width: ASSET_AREA_W }}>
-      <div className="board-title">
-        에셋 <span className="dim">· 캐릭터·배경·소품 {groups.length}묶음</span>
+    <>
+      <div className="asset-area" style={{ left: -ASSET_AREA_W - 80, top, width: ASSET_AREA_W }}>
+        <div className="board-title">
+          에셋 <span className="dim">· 캐릭터·배경·소품 {groups.length}묶음 · 제목을 끌면 옮겨져요</span>
+          {placed.length > 0 && (
+            <button type="button" className="btn ghost reset" data-no-pan onClick={reset}>
+              정렬 초기화
+            </button>
+          )}
+        </div>
+        {!groups.length && <p className="dim">아직 묶음이 없어요. Claude에게 create_group 을 부탁하세요.</p>}
+        {auto.map((g) => (
+          <AssetGroup key={g.id} g={g} highlight={highlight === g.id} onPlace={place} />
+        ))}
       </div>
-      {!groups.length && <p className="dim">아직 묶음이 없어요. Claude에게 create_group 을 부탁하세요.</p>}
-      {sorted.map((g) => (
-        <AssetGroup key={g.id} g={g} highlight={highlight === g.id} />
+      {placed.map((g) => (
+        <AssetGroup key={g.id} g={g} highlight={highlight === g.id} onPlace={place} />
       ))}
-    </div>
+    </>
   );
 }

@@ -47,7 +47,10 @@ a, .link { color: #8ab4ff; }
 
 /* canvas */
 .canvas { position: relative; flex: 1; overflow: hidden; cursor: grab; touch-action: none; background:
-  radial-gradient(circle, #1b1e25 1px, transparent 1px) 0 0 / 24px 24px, var(--bg); user-select: none; }
+  radial-gradient(circle, #22262f 1px, transparent 1.2px) var(--gx, 0) var(--gy, 0) / var(--gs, 40px) var(--gs, 40px), var(--bg); user-select: none; }
+.canvas.snapping { background:
+  linear-gradient(to right, rgba(120, 140, 180, 0.22) 1px, transparent 1px) var(--gx, 0) var(--gy, 0) / var(--gs, 40px) var(--gs, 40px),
+  linear-gradient(to bottom, rgba(120, 140, 180, 0.22) 1px, transparent 1px) var(--gx, 0) var(--gy, 0) / var(--gs, 40px) var(--gs, 40px), var(--bg); }
 .canvas.panning { cursor: grabbing; }
 .world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .world > * { position: absolute; }
@@ -231,3 +234,8 @@ figure { margin: 0; font-size: 11px; color: #8a909c; display: flex; flex-directi
 .asset-peek .more { color: var(--dim); font-size: 13px; padding: 0 6px; }
 .asset-files { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; align-items: flex-start; }
 .asset-member figcaption { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-group.placed { position: absolute; width: max-content; max-width: 760px; }
+.asset-group.dragging { opacity: 0.85; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); z-index: 10; }
+.asset-group-head { cursor: grab; }
+.asset-group.dragging .asset-group-head { cursor: grabbing; }
+.asset-area .reset { margin-left: 10px; font-size: 12px; }

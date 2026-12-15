@@ -207,7 +207,7 @@ export function App() {
           mode === "time" && layout.length ? <Ruler view={view} layout={layout} pxPerSec={pps} total={total} estimated={estimated} /> : null
         }
       >
-        <AssetArea groups={data?.groups ?? []} highlight={hlGroup} top={0} />
+        <AssetArea groups={data?.groups ?? []} highlight={hlGroup} top={0} onChanged={() => void load()} />
         <div className="timeline" style={{ height: CLIP_TOTAL_H, width: layout.length ? layout[layout.length - 1].x + layout[layout.length - 1].w : 400 }}>
           {layout.map((item) => (
             <CutClip key={item.cut.id} item={item} mode={mode} pxPerSec={pps} expanded={expanded.includes(item.cut.id)} onToggle={() => toggleCut(item.cut.id)} />

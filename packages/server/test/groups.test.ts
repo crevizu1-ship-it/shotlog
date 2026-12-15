@@ -5,7 +5,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { dataPaths, type Config } from "../src/config.js";
 import { openDb, type DB } from "../src/db.js";
-import { addMember, createGroup, GroupError, linkSources, removeMember, unlinkSources, updateGroup } from "../src/groups.js";
+import { addMember, createGroup, GroupError, linkSources, placeGroup, removeMember, resetGroupPlaces, unlinkSources, updateGroup } from "../src/groups.js";
 import { ingestSidecar } from "../src/ingest.js";
 import { getGroupView, getTake, listGroups } from "../src/query.js";
 
@@ -126,4 +126,15 @@ test("sources stated by the user: link, repeat, unlink", async () => {
   await assert.rejects(linkSources(cfg, db, sheet, [sheet]), /own source/);
   await unlinkSources(cfg, db, sheet);
   assert.deepEqual(src(), []);
+});
+
+test("a bundle box keeps where it was dragged until the layout is reset", () => {
+  assert.deepEqual([getGroupView(db, "미나")!.ax, getGroupView(db, "미나")!.ay], [null, null]);
+  placeGroup(db, "미나", -1200, 360);
+  placeGroup(db, "옥상", -800, 0);
+  assert.deepEqual([getGroupView(db, "미나")!.ax, getGroupView(db, "미나")!.ay], [-1200, 360]);
+  assert.throws(() => placeGroup(db, "미나", 5, null), /both/);
+  assert.throws(() => placeGroup(db, "없음", 0, 0), /no bundle/);
+  assert.equal(resetGroupPlaces(db), 2);
+  assert.equal(getGroupView(db, "옥상")!.ax, null);
 });

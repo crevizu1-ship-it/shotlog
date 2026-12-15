@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { dataPaths, type Config } from "./config.js";
 import type { DB } from "./db.js";
 import { scanInbox } from "./ingest.js";
-import { addMember, createGroup, GroupError, removeMember, updateGroup } from "./groups.js";
+import { addMember, createGroup, GroupError, placeGroup, removeMember, resetGroupPlaces, updateGroup } from "./groups.js";
 import { checkInputs } from "./inspect.js";
 import {
   addAnnotation,
@@ -286,6 +286,13 @@ export function createServer(cfg: Config, db: DB) {
     if (a === "groups") {
       try {
         if (method === "GET" && !b) return json(res, 200, listGroups(db));
+        if (method === "POST" && b === "reset-places") return json(res, 200, { reset: resetGroupPlaces(db) });
+        if ((method === "PATCH" || method === "PUT") && c === "place") {
+          const body = await readBody(req);
+          const num = (v: unknown) => (v == null ? null : Number(v));
+          placeGroup(db, b, num(body.ax), num(body.ay));
+          return json(res, 200, getGroupView(db, b));
+        }
         if (method === "POST" && !b) {
           const body = await readBody(req);
           const g = createGroup(db, body as Parameters<typeof createGroup>[1]);

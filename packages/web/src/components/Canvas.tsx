@@ -30,6 +30,8 @@ interface Props {
 
 const MIN_K = 0.08;
 const MAX_K = 4;
+/** Graph-paper step in world units; asset boxes snap to it. */
+export const GRID = 40;
 const NO_PAN = "button, input, textarea, select, a, label, video, [data-no-pan]";
 
 /**
@@ -165,7 +167,13 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(
   };
 
   return (
-    <div className="canvas" ref={box} onPointerDown={onPointerDown} onScroll={onScroll}>
+    <div
+      className="canvas"
+      ref={box}
+      onPointerDown={onPointerDown}
+      onScroll={onScroll}
+      style={{ "--gs": `${GRID * view.k}px`, "--gx": `${view.x}px`, "--gy": `${view.y}px` } as React.CSSProperties}
+    >
       <div className="world" ref={world} style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}>
         {children}
       </div>

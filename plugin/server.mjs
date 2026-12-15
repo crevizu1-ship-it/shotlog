@@ -196,6 +196,10 @@ CREATE TABLE IF NOT EXISTS take_group_member (
 function migrate(db2) {
   const cols = (t) => db2.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
   if (!cols("run_input").includes("group_id")) db2.exec("ALTER TABLE run_input ADD COLUMN group_id INTEGER REFERENCES ref_group(id)");
+  if (!cols("ref_group").includes("ax")) {
+    db2.exec("ALTER TABLE ref_group ADD COLUMN ax REAL");
+    db2.exec("ALTER TABLE ref_group ADD COLUMN ay REAL");
+  }
   if (!cols("asset").includes("duration_sec")) db2.exec("ALTER TABLE asset ADD COLUMN duration_sec REAL");
   if (!cols("run_output").includes("take_no")) {
     db2.exec("ALTER TABLE run_output ADD COLUMN take_no INTEGER");
@@ -462,6 +466,17 @@ async function resolveAsset(cfg2, db2, m, origin) {
     await thumbnailAssets(cfg2, db2, [asset]);
   }
   return asset;
+}
+function placeGroup(db2, ref, ax, ay) {
+  const g = findGroup(db2, ref);
+  if (!g) throw new GroupError(`no bundle ${ref}`);
+  for (const v of [ax, ay]) if (v != null && (typeof v !== "number" || !Number.isFinite(v))) throw new GroupError("position must be numbers");
+  if (ax == null !== (ay == null)) throw new GroupError("give both ax and ay, or neither");
+  db2.prepare("UPDATE ref_group SET ax = ?, ay = ?, updated_at = ? WHERE id = ?").run(ax, ay, now(), g.id);
+  return findGroup(db2, g.id);
+}
+function resetGroupPlaces(db2) {
+  return Number(db2.prepare("UPDATE ref_group SET ax = NULL, ay = NULL WHERE ax IS NOT NULL OR ay IS NOT NULL").run().changes);
 }
 async function addMember(cfg2, db2, ref, m) {
   const g = findGroup(db2, ref);
@@ -1518,6 +1533,13 @@ function createServer(cfg2, db2) {
     if (a === "groups") {
       try {
         if (method === "GET" && !b) return json(res, 200, listGroups(db2));
+        if (method === "POST" && b === "reset-places") return json(res, 200, { reset: resetGroupPlaces(db2) });
+        if ((method === "PATCH" || method === "PUT") && c === "place") {
+          const body = await readBody(req);
+          const num = (v) => v == null ? null : Number(v);
+          placeGroup(db2, b, num(body.ax), num(body.ay));
+          return json(res, 200, getGroupView(db2, b));
+        }
         if (method === "POST" && !b) {
           const body = await readBody(req);
           const g = createGroup(db2, body);

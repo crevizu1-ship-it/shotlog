@@ -36840,6 +36840,10 @@ CREATE TABLE IF NOT EXISTS take_group_member (
 function migrate(db) {
   const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
   if (!cols("run_input").includes("group_id")) db.exec("ALTER TABLE run_input ADD COLUMN group_id INTEGER REFERENCES ref_group(id)");
+  if (!cols("ref_group").includes("ax")) {
+    db.exec("ALTER TABLE ref_group ADD COLUMN ax REAL");
+    db.exec("ALTER TABLE ref_group ADD COLUMN ay REAL");
+  }
   if (!cols("asset").includes("duration_sec")) db.exec("ALTER TABLE asset ADD COLUMN duration_sec REAL");
   if (!cols("run_output").includes("take_no")) {
     db.exec("ALTER TABLE run_output ADD COLUMN take_no INTEGER");

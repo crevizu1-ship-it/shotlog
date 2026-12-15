@@ -106,6 +106,8 @@ export interface Group {
   y: number | null;
   w: number | null;
   h: number | null;
+  ax: number | null;
+  ay: number | null;
   members: (Asset & { order: number; label: string | null; sources: SourceNode[] })[];
   runs: number;
 }
@@ -156,6 +158,8 @@ export const api = {
   runs: () => req<RunLite[]>("GET", "/api/runs"),
   groups: () => req<Group[]>("GET", "/api/groups"),
   moveGroup: (id: number, box: { x: number; y: number }) => req<Group>("PATCH", `/api/groups/${id}`, box),
+  placeGroup: (id: number, ax: number | null, ay: number | null) => req<Group>("PATCH", `/api/groups/${id}/place`, { ax, ay }),
+  resetGroupPlaces: () => req<{ reset: number }>("POST", `/api/groups/reset-places`, {}),
   setFixed: (cut: string, take_no: number) => req("POST", `/api/cuts/${encodeURIComponent(cut)}/fixed`, { take_no }),
   addNote: (assetId: number, text: string, time_sec?: number | null) =>
     req<Annotation>("POST", `/api/assets/${assetId}/annotations`, { kind: "note", text, time_sec: time_sec ?? null, author: "user" }),
