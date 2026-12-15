@@ -180,3 +180,6 @@ figure { margin: 0; font-size: 11px; color: #8a909c; display: flex; flex-directi
 .diff-text .add { background: #17301f; color: #8fd3a8; }
 .diff-text .del { background: #3a1b18; color: #ff9b8e; text-decoration: line-through; }
 .changed { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; color: #c9cdd6; }
+.take-title .when { font: 600 13px ui-monospace, Consolas, monospace; color: #c9cdd6; background: #22252d; padding: 2px 7px; border-radius: 4px; }
+.panel-title { color: var(--text); font-size: 13px; }
+.scrub { bottom: 8px; }

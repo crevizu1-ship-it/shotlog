@@ -147,10 +147,6 @@ export function Compare({ takes, onClose, onChanged }: { takes: Take[]; onClose:
                       {layer(t, i)}
                     </div>
                   </div>
-                  <span className="badge tl">
-                    T{t.take_no} · {t.model ?? t.provider}
-                  </span>
-                  <span className={`badge br pill${t.refeed ? " warn" : ""}`}>depth {t.asset.depth}</span>
                 </div>
                 <PanelNotes take={t} />
               </div>
@@ -258,6 +254,10 @@ function PanelNotes({ take }: { take: Take }) {
   const notes = take.annotations.filter((a) => a.kind === "note");
   return (
     <div className="panel-notes">
+      <strong className="panel-title">
+        테이크 {take.take_no} · {take.model ?? take.provider}
+      </strong>
+      <span className={`pill${take.refeed ? " warn" : ""}`}>depth {take.asset.depth}</span>
       {take.fixedFor.length > 0 && <span className="pill status fix">★ 픽스</span>}
       {notes.map((n) => (
         <span key={n.id}>

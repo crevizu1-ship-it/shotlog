@@ -22,8 +22,8 @@ export function TakeRow({ take, checked, onCheck, onChanged, onJumpGroup }: Prop
   const markers = take.annotations.filter((n) => n.time_sec != null && a.duration_sec);
   const singles = take.inputs.filter((i) => i.group_id == null);
   const toggleGroup = (id: number) => setOpenGroups((g) => (g.includes(id) ? g.filter((x) => x !== id) : [...g, id]));
+  const when = shortTime(take.started_at ?? take.created_at);
   const meta = [
-    shortTime(take.started_at ?? take.created_at),
     take.cost != null ? `${take.cost}${take.cost_unit === "credits" ? "cr" : ` ${take.cost_unit ?? ""}`}` : null,
     take.seed ? `seed ${take.seed}` : null,
     a.kind === "video" && a.duration_sec ? `${a.duration_sec.toFixed(1)}초` : null,
@@ -36,8 +36,6 @@ export function TakeRow({ take, checked, onCheck, onChanged, onJumpGroup }: Prop
       </label>
       <div className="take-thumb">
         <Thumb asset={a} w={208} h={117} title={a.path ?? undefined} />
-        <span className="badge tl">T{take.take_no}</span>
-        <span className="badge br">{take.model ?? take.provider}</span>
         {a.kind === "video" && (
           <div className="scrub" aria-label="영상 마커">
             {markers.map((m) => (
@@ -48,6 +46,9 @@ export function TakeRow({ take, checked, onCheck, onChanged, onJumpGroup }: Prop
       </div>
       <div className="take-main">
         <div className="take-title">
+          <time className="when" dateTime={take.started_at ?? take.created_at}>
+            {when}
+          </time>
           <strong>
             {fixed ? "★ " : ""}테이크 {take.take_no}
           </strong>
