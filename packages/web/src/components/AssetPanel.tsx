@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect } from "react";
 import type { Asset, Group, SourceNode } from "../api";
 import { usePersisted } from "../hooks";
 import { groupKindName } from "../util";
@@ -42,13 +42,13 @@ function Sources({ nodes }: { nodes: SourceNode[] }) {
   );
 }
 function SourceItem({ n }: { n: SourceNode }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = usePersisted<boolean>(`src.${n.asset.id}`, n.sources.length <= 3);
   return (
     <div className="src-item">
       {n.sources.length > 0 && open && <Sources nodes={n.sources} />}
       {n.sources.length > 0 && (
         <button type="button" className="src-toggle" data-no-pan onClick={() => setOpen(!open)} title={open ? "출처 접기" : "출처 펼치기"}>
-          {open ? "▸" : "◂"} {n.sources.length}
+          {open ? "▸ 접기" : `◂ 재료 ${n.sources.length}개`}
         </button>
       )}
       <figure>
@@ -63,21 +63,57 @@ function SourceItem({ n }: { n: SourceNode }) {
   );
 }
 
-function Member({ m }: { m: Group["members"][number] }) {
-  const [open, setOpen] = usePersisted<boolean>(`src.${m.id}`, true);
+function Member({ m, h = H }: { m: Group["members"][number]; h?: number }) {
+  const [open, setOpen] = usePersisted<boolean>(`src.${m.id}`, m.sources.length <= 3);
   return (
     <div className="asset-member">
       {m.sources.length > 0 && open && <Sources nodes={m.sources} />}
       {m.sources.length > 0 && (
         <button type="button" className="src-toggle" data-no-pan onClick={() => setOpen(!open)} title={open ? "만든 재료 접기" : "만든 재료 펼치기"}>
-          {open ? "▸" : "◂"} 재료 {m.sources.length}
+          {open ? "▸ 접기" : `◂ 재료 ${m.sources.length}개`}
         </button>
       )}
       <figure>
-        <Pic a={m} h={H} />
-        <figcaption>{m.label ?? m.path?.split("/").pop()}</figcaption>
+        <Pic a={m} h={h} />
+        <figcaption style={{ maxWidth: Math.max(ratioW(m, h), 80) }}>{m.label ?? m.path?.split("/").pop()}</figcaption>
       </figure>
     </div>
+  );
+}
+
+const BIG = 8; // bundles with more files than this start folded
+const PEEK = 6;
+
+function AssetGroup({ g, highlight }: { g: Group; highlight: boolean }) {
+  const [open, setOpen] = usePersisted<boolean>(`assetGroup.${g.id}`, g.members.length <= BIG);
+  // Jumping to a bundle from a take opens it.
+  useEffect(() => {
+    if (highlight) setOpen(true);
+  }, [highlight]);
+  return (
+    <section id={`group-${g.id}`} className={`asset-group kind-${g.kind}${highlight ? " hl" : ""}${open ? "" : " folded"}`}>
+      <button type="button" className="asset-group-head" data-no-pan aria-expanded={open} onClick={() => setOpen(!open)} title={open ? "접기" : "펼치기"}>
+        <span aria-hidden="true">{open ? "▾" : "▸"}</span> ◆ <strong>{g.name}</strong>
+        <span className="dim">
+          {groupKindName(g.kind)} · 파일 {g.members.length} · 사용 {g.runs}회
+        </span>
+      </button>
+      {open ? (
+        <div className="asset-files">
+          {g.members.map((m) => (
+            <Member key={m.id} m={m} h={g.members.length > BIG ? 72 : H} />
+          ))}
+          {!g.members.length && <span className="dim">비어 있음</span>}
+        </div>
+      ) : (
+        <div className="asset-peek" onClick={() => setOpen(true)} data-no-pan title="펼치기">
+          {g.members.slice(0, PEEK).map((m) => (
+            <img key={m.id} className="asset-pic" src={m.thumbUrl ?? undefined} alt="" style={{ height: 48, width: ratioW(m, 48) }} draggable={false} />
+          ))}
+          {g.members.length > PEEK && <span className="more">+{g.members.length - PEEK}</span>}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -91,20 +127,7 @@ export function AssetArea({ groups, highlight, top }: { groups: Group[]; highlig
       </div>
       {!groups.length && <p className="dim">아직 묶음이 없어요. Claude에게 create_group 을 부탁하세요.</p>}
       {sorted.map((g) => (
-        <section key={g.id} id={`group-${g.id}`} className={`asset-group kind-${g.kind}${highlight === g.id ? " hl" : ""}`}>
-          <header>
-            ◆ <strong>{g.name}</strong>
-            <span className="dim">
-              {groupKindName(g.kind)} · 파일 {g.members.length} · 사용 {g.runs}회
-            </span>
-          </header>
-          <div className="asset-files">
-            {g.members.map((m) => (
-              <Member key={m.id} m={m} />
-            ))}
-            {!g.members.length && <span className="dim">비어 있음</span>}
-          </div>
-        </section>
+        <AssetGroup key={g.id} g={g} highlight={highlight === g.id} />
       ))}
     </div>
   );

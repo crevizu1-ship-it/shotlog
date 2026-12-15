@@ -223,3 +223,11 @@ figure { margin: 0; font-size: 11px; color: #8a909c; display: flex; flex-directi
 .src-line { width: 14px; height: 2px; background: #3a4150; margin-right: -10px; }
 .src-toggle { background: #22262f; border: 1px solid #343a47; color: var(--dim); border-radius: 12px; padding: 2px 8px; font-size: 11px; cursor: pointer; white-space: nowrap; }
 .src-toggle:hover { color: var(--text); }
+.asset-group-head { display: flex; align-items: baseline; justify-content: flex-end; gap: 8px; width: 100%; background: none; border: 0; padding: 2px 0 10px; color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
+.asset-group-head .dim { font-size: 12px; }
+.asset-group-head:hover strong { text-decoration: underline; }
+.asset-group.folded .asset-group-head { padding-bottom: 8px; }
+.asset-peek { display: flex; justify-content: flex-end; align-items: center; gap: 6px; cursor: pointer; }
+.asset-peek .more { color: var(--dim); font-size: 13px; padding: 0 6px; }
+.asset-files { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; align-items: flex-start; }
+.asset-member figcaption { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
