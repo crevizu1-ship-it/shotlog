@@ -67,6 +67,19 @@ export function App() {
     void load();
   }, [wanted.join("|"), load]);
 
+  // When the viewer is rebuilt, reload the page so an open tab never keeps running old code.
+  useEffect(() => {
+    const mine = (document.querySelector('script[src*="/assets/index-"]') as HTMLScriptElement | null)?.src.split("/").pop();
+    if (!mine) return;
+    const id = setInterval(async () => {
+      if (document.activeElement?.closest("input[type=text], textarea")) return; // not while typing
+      const html = await fetch("/", { cache: "no-store" }).then((r) => r.text(), () => "");
+      const now = html.match(/assets\/(index-[^"]+\.js)/)?.[1];
+      if (now && now !== mine) location.reload();
+    }, 10000);
+    return () => clearInterval(id);
+  }, []);
+
   // Frame everything once the first data is drawn.
   useEffect(() => {
     if (data && !fitted.current) {
