@@ -179,6 +179,7 @@ test("MCP server over stdio: log_run, list_takes, add_note, set_fixed", async ()
       "check_inputs",
       "create_group",
       "get_take",
+      "link_sources",
       "list_cuts",
       "list_groups",
       "list_projects",

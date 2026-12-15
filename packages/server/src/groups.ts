@@ -139,6 +139,67 @@ export function updateGroup(db: DB, ref: string | number, patch: { name?: string
 }
 
 /** Add a file (path relative to the project) or a known asset to a bundle. Re-adding updates label/order. */
+/** A file by path (relative to the project, or absolute) or a known asset id; an unseen file is registered. */
+export async function resolveAsset(cfg: Config, db: DB, m: { path?: string; asset_id?: number }, origin: Origin): Promise<AssetRow> {
+  let asset: AssetRow | undefined;
+  if (m.asset_id != null) {
+    asset = db.prepare("SELECT * FROM asset WHERE id = ?").get(m.asset_id) as AssetRow | undefined;
+    if (!asset) throw new GroupError(`unknown asset ${m.asset_id}`);
+    return asset;
+  }
+  if (!m.path) throw new GroupError("give path or asset_id");
+  const abs = path.resolve(cfg.project, m.path);
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) throw new GroupError(`file not found: ${m.path}`);
+  const kind = kindOf(abs);
+  if (!kind) throw new GroupError(`not an image or video: ${m.path}`);
+  const sha = await sha256File(abs);
+  asset = db.prepare("SELECT * FROM asset WHERE sha256 = ?").get(sha) as AssetRow | undefined;
+  if (!asset) {
+    const r = db
+      .prepare("INSERT INTO asset (sha256, path, kind, origin, depth, created_at) VALUES (?, ?, ?, ?, 0, ?)")
+      .run(sha, path.relative(cfg.project, abs).split(path.sep).join("/"), kind, origin, now());
+    asset = db.prepare("SELECT * FROM asset WHERE id = ?").get(Number(r.lastInsertRowid)) as unknown as AssetRow;
+    await thumbnailAssets(cfg, db, [asset]);
+  }
+  return asset;
+}
+
+type FileRef = { path?: string; asset_id?: number };
+
+/**
+ * Record what a file was made from, when no logged run says so (e.g. a character sheet made by hand
+ * or elsewhere). Linking again is a no-op; `replace` drops the old list first.
+ */
+export async function linkSources(cfg: Config, db: DB, target: FileRef, sources: (FileRef & { note?: string })[], replace = false) {
+  if (!sources.length && !replace) throw new GroupError("give at least one source");
+  const a = await resolveAsset(cfg, db, target, "character_sheet");
+  const resolved = [];
+  for (const s of sources) resolved.push({ asset: await resolveAsset(cfg, db, s, "source_frame"), note: s.note ?? null });
+  if (resolved.some((s) => s.asset.id === a.id)) throw new GroupError("a file cannot be its own source");
+  db.exec("BEGIN");
+  try {
+    if (replace) db.prepare("DELETE FROM asset_source WHERE asset_id = ?").run(a.id);
+    let ord = (db.prepare("SELECT COALESCE(MAX(ord), -1) AS m FROM asset_source WHERE asset_id = ?").get(a.id) as { m: number }).m;
+    const ins = db.prepare(
+      "INSERT INTO asset_source (asset_id, source_id, note, ord, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (asset_id, source_id) DO UPDATE SET note = COALESCE(excluded.note, note)",
+    );
+    for (const s of resolved) ins.run(a.id, s.asset.id, s.note, ++ord, now());
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+  return a;
+}
+
+/** Remove recorded sources of a file: the ones given, or all of them. */
+export async function unlinkSources(cfg: Config, db: DB, target: FileRef, sources?: FileRef[]) {
+  const a = await resolveAsset(cfg, db, target, "character_sheet");
+  if (!sources?.length) db.prepare("DELETE FROM asset_source WHERE asset_id = ?").run(a.id);
+  else for (const s of sources) db.prepare("DELETE FROM asset_source WHERE asset_id = ? AND source_id = ?").run(a.id, (await resolveAsset(cfg, db, s, "source_frame")).id);
+  return a;
+}
+
 export async function addMember(
   cfg: Config,
   db: DB,
@@ -147,25 +208,7 @@ export async function addMember(
 ): Promise<MemberRow[]> {
   const g = findGroup(db, ref);
   if (!g) throw new GroupError(`no bundle ${ref}`);
-  let asset: AssetRow | undefined;
-  if (m.asset_id != null) {
-    asset = db.prepare("SELECT * FROM asset WHERE id = ?").get(m.asset_id) as AssetRow | undefined;
-    if (!asset) throw new GroupError(`unknown asset ${m.asset_id}`);
-  } else if (m.path) {
-    const abs = path.resolve(cfg.project, m.path);
-    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) throw new GroupError(`file not found: ${m.path}`);
-    const kind = kindOf(abs);
-    if (!kind) throw new GroupError(`not an image or video: ${m.path}`);
-    const sha = await sha256File(abs);
-    asset = db.prepare("SELECT * FROM asset WHERE sha256 = ?").get(sha) as AssetRow | undefined;
-    if (!asset) {
-      const r = db
-        .prepare("INSERT INTO asset (sha256, path, kind, origin, depth, created_at) VALUES (?, ?, ?, ?, 0, ?)")
-        .run(sha, path.relative(cfg.project, abs).split(path.sep).join("/"), kind, MEMBER_ORIGIN[g.kind], now());
-      asset = db.prepare("SELECT * FROM asset WHERE id = ?").get(Number(r.lastInsertRowid)) as unknown as AssetRow;
-      await thumbnailAssets(cfg, db, [asset]);
-    }
-  } else throw new GroupError("give path or asset_id");
+  const asset = await resolveAsset(cfg, db, m, MEMBER_ORIGIN[g.kind]);
 
   const order =
     m.order ??

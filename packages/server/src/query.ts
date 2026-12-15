@@ -550,6 +550,11 @@ export interface SourceNode {
 export function assetSources(db: DB, assetId: number, producedBy = producedByMap(db), depth = 4, seen = new Set<number>()): SourceNode[] {
   if (depth <= 0 || seen.has(assetId)) return [];
   seen.add(assetId);
+  const linked = db
+    .prepare(`SELECT a.*, s.note FROM asset_source s JOIN asset a ON a.id = s.source_id WHERE s.asset_id = ? ORDER BY s.ord`)
+    .all(assetId) as unknown as (AssetRow & { note: string | null })[];
+  if (linked.length)
+    return linked.map((a) => ({ asset: assetView(a, producedBy), role: a.note ?? "source", run_id: null, sources: assetSources(db, a.id, producedBy, depth - 1, seen) }));
   const p = producedBy.get(assetId);
   if (!p) {
     // Not made by a recorded run: a derived file (crop, edit) still points at the file it came from.

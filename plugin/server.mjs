@@ -158,6 +158,15 @@ CREATE TABLE IF NOT EXISTS annotation (
 CREATE INDEX IF NOT EXISTS annotation_asset ON annotation(asset_id, created_at);
 
 -- Which cut a run is shown in when that differs from run.cut (run.cut itself is never changed).
+CREATE TABLE IF NOT EXISTS asset_source (
+  asset_id  INTEGER NOT NULL REFERENCES asset(id),
+  source_id INTEGER NOT NULL REFERENCES asset(id),
+  note      TEXT,
+  ord       INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (asset_id, source_id),
+  CHECK (asset_id <> source_id)
+);
 CREATE TABLE IF NOT EXISTS run_assign (
   run_id     INTEGER PRIMARY KEY REFERENCES run(id),
   cut        TEXT NOT NULL,
@@ -433,26 +442,31 @@ function updateGroup(db2, ref, patch) {
   );
   return findGroup(db2, g.id);
 }
-async function addMember(cfg2, db2, ref, m) {
-  const g = findGroup(db2, ref);
-  if (!g) throw new GroupError(`no bundle ${ref}`);
+async function resolveAsset(cfg2, db2, m, origin) {
   let asset;
   if (m.asset_id != null) {
     asset = db2.prepare("SELECT * FROM asset WHERE id = ?").get(m.asset_id);
     if (!asset) throw new GroupError(`unknown asset ${m.asset_id}`);
-  } else if (m.path) {
-    const abs = path4.resolve(cfg2.project, m.path);
-    if (!fs3.existsSync(abs) || !fs3.statSync(abs).isFile()) throw new GroupError(`file not found: ${m.path}`);
-    const kind = kindOf(abs);
-    if (!kind) throw new GroupError(`not an image or video: ${m.path}`);
-    const sha = await sha256File(abs);
-    asset = db2.prepare("SELECT * FROM asset WHERE sha256 = ?").get(sha);
-    if (!asset) {
-      const r = db2.prepare("INSERT INTO asset (sha256, path, kind, origin, depth, created_at) VALUES (?, ?, ?, ?, 0, ?)").run(sha, path4.relative(cfg2.project, abs).split(path4.sep).join("/"), kind, MEMBER_ORIGIN[g.kind], now());
-      asset = db2.prepare("SELECT * FROM asset WHERE id = ?").get(Number(r.lastInsertRowid));
-      await thumbnailAssets(cfg2, db2, [asset]);
-    }
-  } else throw new GroupError("give path or asset_id");
+    return asset;
+  }
+  if (!m.path) throw new GroupError("give path or asset_id");
+  const abs = path4.resolve(cfg2.project, m.path);
+  if (!fs3.existsSync(abs) || !fs3.statSync(abs).isFile()) throw new GroupError(`file not found: ${m.path}`);
+  const kind = kindOf(abs);
+  if (!kind) throw new GroupError(`not an image or video: ${m.path}`);
+  const sha = await sha256File(abs);
+  asset = db2.prepare("SELECT * FROM asset WHERE sha256 = ?").get(sha);
+  if (!asset) {
+    const r = db2.prepare("INSERT INTO asset (sha256, path, kind, origin, depth, created_at) VALUES (?, ?, ?, ?, 0, ?)").run(sha, path4.relative(cfg2.project, abs).split(path4.sep).join("/"), kind, origin, now());
+    asset = db2.prepare("SELECT * FROM asset WHERE id = ?").get(Number(r.lastInsertRowid));
+    await thumbnailAssets(cfg2, db2, [asset]);
+  }
+  return asset;
+}
+async function addMember(cfg2, db2, ref, m) {
+  const g = findGroup(db2, ref);
+  if (!g) throw new GroupError(`no bundle ${ref}`);
+  const asset = await resolveAsset(cfg2, db2, m, MEMBER_ORIGIN[g.kind]);
   const order = m.order ?? (db2.prepare("SELECT ord FROM ref_group_member WHERE group_id = ? AND asset_id = ?").get(g.id, asset.id)?.ord ?? db2.prepare("SELECT COALESCE(MAX(ord), -1) + 1 AS n FROM ref_group_member WHERE group_id = ?").get(g.id).n);
   db2.prepare(
     `INSERT INTO ref_group_member (group_id, asset_id, ord, label) VALUES (?, ?, ?, ?)
@@ -1179,6 +1193,9 @@ function deleteAnnotation(db2, id) {
 function assetSources(db2, assetId, producedBy = producedByMap(db2), depth = 4, seen = /* @__PURE__ */ new Set()) {
   if (depth <= 0 || seen.has(assetId)) return [];
   seen.add(assetId);
+  const linked = db2.prepare(`SELECT a.*, s.note FROM asset_source s JOIN asset a ON a.id = s.source_id WHERE s.asset_id = ? ORDER BY s.ord`).all(assetId);
+  if (linked.length)
+    return linked.map((a) => ({ asset: assetView(a, producedBy), role: a.note ?? "source", run_id: null, sources: assetSources(db2, a.id, producedBy, depth - 1, seen) }));
   const p = producedBy.get(assetId);
   if (!p) {
     const parent = db2.prepare(`SELECT p.* FROM asset a JOIN asset p ON p.id = a.parent_id WHERE a.id = ?`).get(assetId);

@@ -13,9 +13,10 @@ import { dataPaths, type Config } from "./config.js";
 import { openDb, type DB } from "./db.js";
 import { writeAndIngest } from "./ingest.js";
 import { checkInputs } from "./inspect.js";
-import { addMember, createGroup, GROUP_KINDS, removeMember, updateGroup } from "./groups.js";
+import { addMember, createGroup, GROUP_KINDS, linkSources, removeMember, unlinkSources, updateGroup } from "./groups.js";
 import {
   addAnnotation,
+  assetSources,
   assignRun,
   createTakeGroup,
   deleteTakeGroup,
@@ -367,6 +368,31 @@ server.registerTool(
     const { cfg, db } = project(p);
     await addMember(cfg, db, group, m);
     return getGroupView(db, group);
+  }),
+);
+
+const fileRef = z.object({ path: z.string().optional(), asset_id: z.number().int().positive().optional() });
+
+server.registerTool(
+  "link_sources",
+  {
+    description:
+      OPT_IN +
+      "Record which files a file was made from, when no logged run says so — e.g. the user says 'character A's sheet was made from these files in character/a'. " +
+      "The viewer then draws them beside the file on the canvas. Paths are relative to the project or absolute. Linking the same pair again changes nothing. " +
+      "action 'unlink' removes the given sources, or all of them if none are given. Only record links the user stated or confirmed; do not guess.",
+    inputSchema: {
+      project: projectArg,
+      action: z.enum(["link", "unlink"]).default("link"),
+      file: fileRef.describe("The file that was made, e.g. the character sheet"),
+      sources: z.array(fileRef.extend({ note: z.string().optional().describe("Short label shown under it, e.g. 'face', 'outfit'") })).default([]),
+      replace: z.boolean().default(false).describe("link: drop the file's previous sources first"),
+    },
+  },
+  wrap(async ({ project: p, action, file, sources, replace }) => {
+    const { cfg, db } = project(p);
+    const a = action === "unlink" ? await unlinkSources(cfg, db, file, sources) : await linkSources(cfg, db, file, sources, replace);
+    return { file: a.path ?? a.id, sources: assetSources(db, a.id) };
   }),
 );
 

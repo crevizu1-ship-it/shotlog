@@ -9,7 +9,7 @@ const SRC_H = 90;
 export const ASSET_AREA_W = 760;
 
 const ROLE: Record<string, string> = {
-  parent: "원본 파일", base_frame: "베이스", character_ref: "캐릭터", crop_ref: "크롭", mask: "마스크",
+  parent: "원본 파일", source: "재료", base_frame: "베이스", character_ref: "캐릭터", crop_ref: "크롭", mask: "마스크",
   first_frame: "첫 프레임", last_frame: "끝 프레임", motion_ref: "모션", style_ref: "스타일",
 };
 

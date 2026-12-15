@@ -129,6 +129,15 @@ CREATE TABLE IF NOT EXISTS annotation (
 CREATE INDEX IF NOT EXISTS annotation_asset ON annotation(asset_id, created_at);
 
 -- Which cut a run is shown in when that differs from run.cut (run.cut itself is never changed).
+CREATE TABLE IF NOT EXISTS asset_source (
+  asset_id  INTEGER NOT NULL REFERENCES asset(id),
+  source_id INTEGER NOT NULL REFERENCES asset(id),
+  note      TEXT,
+  ord       INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (asset_id, source_id),
+  CHECK (asset_id <> source_id)
+);
 CREATE TABLE IF NOT EXISTS run_assign (
   run_id     INTEGER PRIMARY KEY REFERENCES run(id),
   cut        TEXT NOT NULL,

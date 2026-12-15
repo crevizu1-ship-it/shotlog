@@ -36802,6 +36802,15 @@ CREATE TABLE IF NOT EXISTS annotation (
 CREATE INDEX IF NOT EXISTS annotation_asset ON annotation(asset_id, created_at);
 
 -- Which cut a run is shown in when that differs from run.cut (run.cut itself is never changed).
+CREATE TABLE IF NOT EXISTS asset_source (
+  asset_id  INTEGER NOT NULL REFERENCES asset(id),
+  source_id INTEGER NOT NULL REFERENCES asset(id),
+  note      TEXT,
+  ord       INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (asset_id, source_id),
+  CHECK (asset_id <> source_id)
+);
 CREATE TABLE IF NOT EXISTS run_assign (
   run_id     INTEGER PRIMARY KEY REFERENCES run(id),
   cut        TEXT NOT NULL,
@@ -37077,26 +37086,58 @@ function updateGroup(db, ref, patch) {
   );
   return findGroup(db, g.id);
 }
-async function addMember(cfg, db, ref, m) {
-  const g = findGroup(db, ref);
-  if (!g) throw new GroupError(`no bundle ${ref}`);
+async function resolveAsset(cfg, db, m, origin) {
   let asset;
   if (m.asset_id != null) {
     asset = db.prepare("SELECT * FROM asset WHERE id = ?").get(m.asset_id);
     if (!asset) throw new GroupError(`unknown asset ${m.asset_id}`);
-  } else if (m.path) {
-    const abs = path4.resolve(cfg.project, m.path);
-    if (!fs3.existsSync(abs) || !fs3.statSync(abs).isFile()) throw new GroupError(`file not found: ${m.path}`);
-    const kind = kindOf(abs);
-    if (!kind) throw new GroupError(`not an image or video: ${m.path}`);
-    const sha = await sha256File(abs);
-    asset = db.prepare("SELECT * FROM asset WHERE sha256 = ?").get(sha);
-    if (!asset) {
-      const r = db.prepare("INSERT INTO asset (sha256, path, kind, origin, depth, created_at) VALUES (?, ?, ?, ?, 0, ?)").run(sha, path4.relative(cfg.project, abs).split(path4.sep).join("/"), kind, MEMBER_ORIGIN[g.kind], now());
-      asset = db.prepare("SELECT * FROM asset WHERE id = ?").get(Number(r.lastInsertRowid));
-      await thumbnailAssets(cfg, db, [asset]);
-    }
-  } else throw new GroupError("give path or asset_id");
+    return asset;
+  }
+  if (!m.path) throw new GroupError("give path or asset_id");
+  const abs = path4.resolve(cfg.project, m.path);
+  if (!fs3.existsSync(abs) || !fs3.statSync(abs).isFile()) throw new GroupError(`file not found: ${m.path}`);
+  const kind = kindOf(abs);
+  if (!kind) throw new GroupError(`not an image or video: ${m.path}`);
+  const sha = await sha256File(abs);
+  asset = db.prepare("SELECT * FROM asset WHERE sha256 = ?").get(sha);
+  if (!asset) {
+    const r = db.prepare("INSERT INTO asset (sha256, path, kind, origin, depth, created_at) VALUES (?, ?, ?, ?, 0, ?)").run(sha, path4.relative(cfg.project, abs).split(path4.sep).join("/"), kind, origin, now());
+    asset = db.prepare("SELECT * FROM asset WHERE id = ?").get(Number(r.lastInsertRowid));
+    await thumbnailAssets(cfg, db, [asset]);
+  }
+  return asset;
+}
+async function linkSources(cfg, db, target, sources, replace = false) {
+  if (!sources.length && !replace) throw new GroupError("give at least one source");
+  const a = await resolveAsset(cfg, db, target, "character_sheet");
+  const resolved = [];
+  for (const s of sources) resolved.push({ asset: await resolveAsset(cfg, db, s, "source_frame"), note: s.note ?? null });
+  if (resolved.some((s) => s.asset.id === a.id)) throw new GroupError("a file cannot be its own source");
+  db.exec("BEGIN");
+  try {
+    if (replace) db.prepare("DELETE FROM asset_source WHERE asset_id = ?").run(a.id);
+    let ord = db.prepare("SELECT COALESCE(MAX(ord), -1) AS m FROM asset_source WHERE asset_id = ?").get(a.id).m;
+    const ins = db.prepare(
+      "INSERT INTO asset_source (asset_id, source_id, note, ord, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (asset_id, source_id) DO UPDATE SET note = COALESCE(excluded.note, note)"
+    );
+    for (const s of resolved) ins.run(a.id, s.asset.id, s.note, ++ord, now());
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+  return a;
+}
+async function unlinkSources(cfg, db, target, sources) {
+  const a = await resolveAsset(cfg, db, target, "character_sheet");
+  if (!sources?.length) db.prepare("DELETE FROM asset_source WHERE asset_id = ?").run(a.id);
+  else for (const s of sources) db.prepare("DELETE FROM asset_source WHERE asset_id = ? AND source_id = ?").run(a.id, (await resolveAsset(cfg, db, s, "source_frame")).id);
+  return a;
+}
+async function addMember(cfg, db, ref, m) {
+  const g = findGroup(db, ref);
+  if (!g) throw new GroupError(`no bundle ${ref}`);
+  const asset = await resolveAsset(cfg, db, m, MEMBER_ORIGIN[g.kind]);
   const order = m.order ?? (db.prepare("SELECT ord FROM ref_group_member WHERE group_id = ? AND asset_id = ?").get(g.id, asset.id)?.ord ?? db.prepare("SELECT COALESCE(MAX(ord), -1) + 1 AS n FROM ref_group_member WHERE group_id = ?").get(g.id).n);
   db.prepare(
     `INSERT INTO ref_group_member (group_id, asset_id, ord, label) VALUES (?, ?, ?, ?)
@@ -37709,6 +37750,9 @@ function addAnnotation(db, a) {
 function assetSources(db, assetId, producedBy = producedByMap(db), depth = 4, seen = /* @__PURE__ */ new Set()) {
   if (depth <= 0 || seen.has(assetId)) return [];
   seen.add(assetId);
+  const linked = db.prepare(`SELECT a.*, s.note FROM asset_source s JOIN asset a ON a.id = s.source_id WHERE s.asset_id = ? ORDER BY s.ord`).all(assetId);
+  if (linked.length)
+    return linked.map((a) => ({ asset: assetView(a, producedBy), role: a.note ?? "source", run_id: null, sources: assetSources(db, a.id, producedBy, depth - 1, seen) }));
   const p = producedBy.get(assetId);
   if (!p) {
     const parent = db.prepare(`SELECT p.* FROM asset a JOIN asset p ON p.id = a.parent_id WHERE a.id = ?`).get(assetId);
@@ -38219,6 +38263,25 @@ server.registerTool(
     const { cfg, db } = project(p);
     await addMember(cfg, db, group, m);
     return getGroupView(db, group);
+  })
+);
+var fileRef = external_exports.object({ path: external_exports.string().optional(), asset_id: external_exports.number().int().positive().optional() });
+server.registerTool(
+  "link_sources",
+  {
+    description: OPT_IN + "Record which files a file was made from, when no logged run says so \u2014 e.g. the user says 'character A's sheet was made from these files in character/a'. The viewer then draws them beside the file on the canvas. Paths are relative to the project or absolute. Linking the same pair again changes nothing. action 'unlink' removes the given sources, or all of them if none are given. Only record links the user stated or confirmed; do not guess.",
+    inputSchema: {
+      project: projectArg,
+      action: external_exports.enum(["link", "unlink"]).default("link"),
+      file: fileRef.describe("The file that was made, e.g. the character sheet"),
+      sources: external_exports.array(fileRef.extend({ note: external_exports.string().optional().describe("Short label shown under it, e.g. 'face', 'outfit'") })).default([]),
+      replace: external_exports.boolean().default(false).describe("link: drop the file's previous sources first")
+    }
+  },
+  wrap(async ({ project: p, action, file: file2, sources, replace }) => {
+    const { cfg, db } = project(p);
+    const a = action === "unlink" ? await unlinkSources(cfg, db, file2, sources) : await linkSources(cfg, db, file2, sources, replace);
+    return { file: a.path ?? a.id, sources: assetSources(db, a.id) };
   })
 );
 server.registerTool(

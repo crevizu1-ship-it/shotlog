@@ -5,7 +5,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { dataPaths, type Config } from "../src/config.js";
 import { openDb, type DB } from "../src/db.js";
-import { addMember, createGroup, GroupError, removeMember, updateGroup } from "../src/groups.js";
+import { addMember, createGroup, GroupError, linkSources, removeMember, unlinkSources, updateGroup } from "../src/groups.js";
 import { ingestSidecar } from "../src/ingest.js";
 import { getGroupView, getTake, listGroups } from "../src/query.js";
 
@@ -110,4 +110,20 @@ test("a bundle member shows the files it was made from", async () => {
     ],
   );
   assert.deepEqual(getGroupView(db, "옥상")!.members[0].sources, []);
+});
+
+test("sources stated by the user: link, repeat, unlink", async () => {
+  const sheet = { path: "source/mina_sheet.png" };
+  await linkSources(cfg, db, sheet, [{ path: "source/mina_face_crop.png", note: "얼굴" }, { path: "source/cut01_frame.png" }]);
+  await linkSources(cfg, db, sheet, [{ path: "source/mina_face_crop.png" }]); // again: no duplicate, note kept
+  const src = () => getGroupView(db, "미나")!.members[0].sources.map((s) => [s.role, s.asset.path?.split("/").pop()]);
+  assert.deepEqual(src(), [
+    ["얼굴", "mina_face_crop.png"],
+    ["source", "cut01_frame.png"],
+  ]);
+  await unlinkSources(cfg, db, sheet, [{ path: "source/cut01_frame.png" }]);
+  assert.deepEqual(src(), [["얼굴", "mina_face_crop.png"]]);
+  await assert.rejects(linkSources(cfg, db, sheet, [sheet]), /own source/);
+  await unlinkSources(cfg, db, sheet);
+  assert.deepEqual(src(), []);
 });
