@@ -4,14 +4,13 @@ import { Canvas, type CanvasHandle, type View } from "./components/Canvas";
 import { Compare } from "./components/Compare";
 import { CutClip } from "./components/CutClip";
 import { CutPanel, type PickMode } from "./components/CutPanel";
-import { GroupBox } from "./components/RefNode";
+import { AssetPanel } from "./components/AssetPanel";
 import { Ruler } from "./components/Ruler";
 import { usePersisted } from "./hooks";
-import { BOARD_Y, CLIP_TOTAL_H, layoutClips, TAKES_Y, totalSeconds, type TimelineMode } from "./layout";
+import { CLIP_TOTAL_H, layoutClips, TAKES_Y, totalSeconds, type TimelineMode } from "./layout";
 import { clamp, clock } from "./util";
 
 const RULER_H = 30;
-const GROUP_W = 380;
 
 interface Data {
   project: string;
@@ -97,10 +96,6 @@ export function App() {
   const takeCount = mainCuts.reduce((s, c) => s + c.takes, 0);
 
   // Bundles without a saved spot are laid out in a row above the timeline.
-  const groups = useMemo(
-    () => (data?.groups ?? []).map((g, i) => (g.x != null && g.y != null ? g : { ...g, x: i * (GROUP_W + 24), y: BOARD_Y })),
-    [data?.groups],
-  );
 
   const onAltWheel = (factor: number, mx: number) => {
     if (mode !== "time") return;
@@ -159,13 +154,8 @@ export function App() {
       return n;
     });
   const jumpGroup = (id: number) => {
-    canvas.current?.centerOn(`group-${id}`);
     setHlGroup(id);
     setTimeout(() => setHlGroup((h) => (h === id ? null : h)), 2500);
-  };
-  const moveGroup = async (g: Group, dx: number, dy: number) => {
-    await api.moveGroup(g.id, { x: Math.round((g.x ?? 0) + dx), y: Math.round((g.y ?? 0) + dy) });
-    void load();
   };
 
   const compareTakes = [...selected.keys()]
@@ -205,6 +195,8 @@ export function App() {
         </div>
       </header>
       {error && <div className="error">서버에 연결할 수 없습니다: {error}</div>}
+      <div className="workspace">
+      <AssetPanel groups={data?.groups ?? []} highlight={hlGroup} />
       <Canvas
         ref={canvas}
         view={view}
@@ -216,14 +208,6 @@ export function App() {
           mode === "time" && layout.length ? <Ruler view={view} layout={layout} pxPerSec={pps} total={total} estimated={estimated} /> : null
         }
       >
-        {groups.length > 0 && (
-          <div className="board-title" style={{ left: 0, top: Math.min(...groups.map((g) => g.y ?? 0)) - 44 }}>
-            레퍼런스 보드 <span className="dim">· 머리 부분을 끌어서 옮기기</span>
-          </div>
-        )}
-        {groups.map((g) => (
-          <GroupBox key={g.id} group={g} highlight={hlGroup === g.id} onDragEnd={(dx, dy) => moveGroup(g, dx, dy)} />
-        ))}
         <div className="timeline" style={{ height: CLIP_TOTAL_H, width: layout.length ? layout[layout.length - 1].x + layout[layout.length - 1].w : 400 }}>
           {layout.map((item) => (
             <CutClip key={item.cut.id} item={item} mode={mode} pxPerSec={pps} expanded={expanded.includes(item.cut.id)} onToggle={() => toggleCut(item.cut.id)} />
@@ -263,6 +247,7 @@ export function App() {
           </div>
         )}
       </Canvas>
+      </div>
       {selected.size > 0 && (
         <div className="float-compare">
           <button type="button" className="btn ghost" onClick={() => setSelected(new Map())}>

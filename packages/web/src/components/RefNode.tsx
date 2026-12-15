@@ -29,7 +29,7 @@ export function RefNode({ group, members, open, onToggle, onJump }: {
           {groupKindName(group.kind)} · {members.length}개
         </span>
         <button type="button" className="link" onClick={onJump}>
-          보드에서 보기 ↗
+          에셋에서 보기 ↗
         </button>
       </div>
       <div className="node-files">
@@ -54,50 +54,3 @@ export function Thumb({ asset, w, h, title }: { asset: { thumbUrl: string | null
   );
 }
 
-/** Board box for a bundle, placed on the canvas at its saved position. */
-export function GroupBox({ group, highlight, onDragEnd }: {
-  group: Group;
-  highlight: boolean;
-  onDragEnd: (dx: number, dy: number) => void;
-}) {
-  const startDrag = (e: React.PointerEvent) => {
-    if (e.button !== 0) return;
-    e.stopPropagation();
-    e.preventDefault();
-    const el = (e.currentTarget as HTMLElement).parentElement!;
-    const sx = e.clientX;
-    const sy = e.clientY;
-    // Scale of the world transform, so screen deltas map to world units.
-    const k = el.getBoundingClientRect().width / el.offsetWidth || 1;
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    const move = (ev: PointerEvent) => {
-      el.style.translate = `${(ev.clientX - sx) / k}px ${(ev.clientY - sy) / k}px`;
-    };
-    const up = (ev: PointerEvent) => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      el.style.translate = "";
-      const dx = (ev.clientX - sx) / k;
-      const dy = (ev.clientY - sy) / k;
-      if (Math.abs(dx) + Math.abs(dy) > 2) onDragEnd(dx, dy);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  };
-  return (
-    <div id={`group-${group.id}`} className={`group-box kind-${group.kind}${highlight ? " hl" : ""}`} style={{ left: group.x ?? 0, top: group.y ?? 0 }}>
-      <div className="group-head" onPointerDown={startDrag} data-no-pan title="끌어서 옮기기">
-        ◆ {group.name} <span className="dim">{groupKindName(group.kind)} · 사용 {group.runs}회</span>
-      </div>
-      <div className="group-files">
-        {group.members.map((m) => (
-          <figure key={m.id}>
-            <Thumb asset={m} w={group.kind === "background" ? 128 : 72} h={72} />
-            <figcaption>{m.label ?? m.path?.split("/").pop()}</figcaption>
-          </figure>
-        ))}
-        {!group.members.length && <span className="dim">비어 있음</span>}
-      </div>
-    </div>
-  );
-}
