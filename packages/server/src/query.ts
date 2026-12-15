@@ -21,7 +21,11 @@ export interface AssetView {
   fileUrl: string | null;
   /** Earliest run that produced this asset, if any. */
   producedBy: number | null;
+  /** The take that file is (cut + take number), when it was generated here. */
+  producedTake: { cut: string | null; take_no: number | null } | null;
 }
+
+type Produced = { run_id: number; cut: string | null; take_no: number | null };
 
 export interface RunView extends Omit<RunRow, "settings"> {
   settings: Record<string, unknown> | null;
@@ -37,17 +41,20 @@ export interface RunView extends Omit<RunRow, "settings"> {
   refeed: boolean;
 }
 
-function producedByMap(db: DB): Map<number, number> {
-  const m = new Map<number, number>();
-  for (const row of db.prepare("SELECT asset_id, MIN(run_id) AS run_id FROM run_output GROUP BY asset_id").all() as {
-    asset_id: number;
-    run_id: number;
-  }[])
-    m.set(row.asset_id, row.run_id);
+function producedByMap(db: DB): Map<number, Produced> {
+  const m = new Map<number, Produced>();
+  const rows = db
+    .prepare(
+      `SELECT o.asset_id, o.run_id, o.take_no, r.cut FROM run_output o JOIN run r ON r.id = o.run_id
+       WHERE o.run_id = (SELECT MIN(run_id) FROM run_output WHERE asset_id = o.asset_id)`,
+    )
+    .all() as { asset_id: number; run_id: number; take_no: number | null; cut: string | null }[];
+  for (const r of rows) if (!m.has(r.asset_id)) m.set(r.asset_id, { run_id: r.run_id, cut: r.cut, take_no: r.take_no });
   return m;
 }
 
-function assetView(a: AssetRow, producedBy: Map<number, number>): AssetView {
+function assetView(a: AssetRow, producedBy: Map<number, Produced>): AssetView {
+  const p = producedBy.get(a.id);
   return {
     id: a.id,
     sha256: a.sha256,
@@ -62,7 +69,8 @@ function assetView(a: AssetRow, producedBy: Map<number, number>): AssetView {
     duration_sec: a.duration_sec ?? null,
     thumbUrl: a.thumb ? `/api/thumbs/${a.id}` : null,
     fileUrl: a.path ? `/api/files/${a.id}` : null,
-    producedBy: producedBy.get(a.id) ?? null,
+    producedBy: p?.run_id ?? null,
+    producedTake: p ? { cut: p.cut, take_no: p.take_no } : null,
   };
 }
 

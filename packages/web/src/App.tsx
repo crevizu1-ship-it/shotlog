@@ -96,6 +96,34 @@ export function App() {
     setPps(next);
   };
 
+  // A reference chip asks to show another take: open its cut if needed, then pan it to the middle.
+  useEffect(() => {
+    const onFocus = (e: Event) => {
+      const { cut, take_no } = (e as CustomEvent<{ cut: string; take_no: number }>).detail;
+      setExpanded((x) => (x.includes(cut) ? x : [...x, cut]));
+      let tries = 0;
+      const go = () => {
+        const el = document.getElementById(`take-${cut}-${take_no}`);
+        if (!el) return void (tries++ < 20 && requestAnimationFrame(go));
+        const r = el.getBoundingClientRect();
+        const box = (el.closest(".canvas") ?? document.body).getBoundingClientRect();
+        setView((v) => {
+          const k = Math.max(v.k, 0.75); // zoom in far enough to read the row
+          const wx = (r.left - box.left - v.x) / v.k;
+          const wy = (r.top - box.top - v.y) / v.k;
+          const ww = r.width / v.k;
+          const wh = r.height / v.k;
+          return { k, x: box.width / 2 - Math.min(ww * k, box.width * 0.9) / 2 - wx * k, y: box.height / 2 - (wh * k) / 2 - wy * k };
+        });
+        el.classList.add("flash");
+        setTimeout(() => el.classList.remove("flash"), 1400);
+      };
+      requestAnimationFrame(go);
+    };
+    window.addEventListener("shotlog:focus-take", onFocus);
+    return () => window.removeEventListener("shotlog:focus-take", onFocus);
+  }, [setExpanded]);
+
   const toggleCut = (id: string) => setExpanded((e) => (e.includes(id) ? e.filter((x) => x !== id) : [...e, id]));
   const select = (t: Take, v: boolean) =>
     setSelected((m) => {

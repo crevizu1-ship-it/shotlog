@@ -857,11 +857,15 @@ function promptParts(prompt) {
 // packages/server/src/query.ts
 function producedByMap(db2) {
   const m = /* @__PURE__ */ new Map();
-  for (const row of db2.prepare("SELECT asset_id, MIN(run_id) AS run_id FROM run_output GROUP BY asset_id").all())
-    m.set(row.asset_id, row.run_id);
+  const rows = db2.prepare(
+    `SELECT o.asset_id, o.run_id, o.take_no, r.cut FROM run_output o JOIN run r ON r.id = o.run_id
+       WHERE o.run_id = (SELECT MIN(run_id) FROM run_output WHERE asset_id = o.asset_id)`
+  ).all();
+  for (const r of rows) if (!m.has(r.asset_id)) m.set(r.asset_id, { run_id: r.run_id, cut: r.cut, take_no: r.take_no });
   return m;
 }
 function assetView(a, producedBy) {
+  const p = producedBy.get(a.id);
   return {
     id: a.id,
     sha256: a.sha256,
@@ -876,7 +880,8 @@ function assetView(a, producedBy) {
     duration_sec: a.duration_sec ?? null,
     thumbUrl: a.thumb ? `/api/thumbs/${a.id}` : null,
     fileUrl: a.path ? `/api/files/${a.id}` : null,
-    producedBy: producedBy.get(a.id) ?? null
+    producedBy: p?.run_id ?? null,
+    producedTake: p ? { cut: p.cut, take_no: p.take_no } : null
   };
 }
 function listRuns(db2, f = {}) {

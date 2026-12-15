@@ -14,6 +14,7 @@ export interface Asset {
   thumbUrl: string | null;
   fileUrl: string | null;
   producedBy: number | null;
+  producedTake: { cut: string | null; take_no: number | null } | null;
 }
 
 export type PromptToken = { type: "text"; text: string } | { type: "ref"; text: string; name: string };

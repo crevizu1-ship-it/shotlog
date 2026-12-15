@@ -22,7 +22,8 @@ export function TakeRow({ take, checked, onCheck, onChanged, onJumpGroup }: Prop
   const markers = take.annotations.filter((n) => n.time_sec != null && a.duration_sec);
   const singles = take.inputs.filter((i) => i.group_id == null);
   const toggleGroup = (id: number) => setOpenGroups((g) => (g.includes(id) ? g.filter((x) => x !== id) : [...g, id]));
-  const when = shortTime(take.started_at ?? take.created_at);
+  const [day, hm] = shortTime(take.started_at ?? take.created_at).split(" ");
+  const isVideo = a.kind === "video";
   const meta = [
     take.cost != null ? `${take.cost}${take.cost_unit === "credits" ? "cr" : ` ${take.cost_unit ?? ""}`}` : null,
     take.seed ? `seed ${take.seed}` : null,
@@ -31,6 +32,10 @@ export function TakeRow({ take, checked, onCheck, onChanged, onJumpGroup }: Prop
 
   return (
     <div className={`take${fixed ? " fixed" : ""}${checked ? " checked" : ""}`} id={`take-${take.cut}-${take.take_no}`}>
+      <time className="take-when" dateTime={take.started_at ?? take.created_at}>
+        <span>{day}</span>
+        <strong>{hm}</strong>
+      </time>
       <label className="take-check">
         <input type="checkbox" checked={checked} onChange={(e) => onCheck(e.target.checked)} aria-label={`테이크 ${take.take_no} 비교 선택`} />
       </label>
@@ -46,9 +51,7 @@ export function TakeRow({ take, checked, onCheck, onChanged, onJumpGroup }: Prop
       </div>
       <div className="take-main">
         <div className="take-title">
-          <time className="when" dateTime={take.started_at ?? take.created_at}>
-            {when}
-          </time>
+          <KindIcon video={isVideo} />
           <strong>
             {fixed ? "★ " : ""}테이크 {take.take_no}
           </strong>
@@ -74,12 +77,37 @@ export function TakeRow({ take, checked, onCheck, onChanged, onJumpGroup }: Prop
               onJump={() => onJumpGroup(g.id)}
             />
           ))}
-          {singles.map((i) => (
-            <span key={i.order} className="ref-single" title={`${i.mention ? "@" + i.mention + " · " : ""}${i.role} · depth ${i.depth}`}>
-              <Thumb asset={i} w={44} h={26} />
-              {i.depth >= 1 && <span className="depth-mini warn">d{i.depth}</span>}
-            </span>
-          ))}
+          {singles.map((i) => {
+            const own = i.producedTake;
+            const src = own && !(own.cut === take.cut && own.take_no === take.take_no) ? own : null;
+            const tip = `${i.mention ? "@" + i.mention + " · " : ""}${ROLE[i.role] ?? i.role} · depth ${i.depth}`;
+            const inner = (
+              <>
+                <Thumb asset={i} w={44} h={26} />
+                {i.depth >= 1 && <span className="depth-mini warn">d{i.depth}</span>}
+                {src?.take_no != null && (
+                  <span className="ref-src">
+                    {src.cut !== take.cut ? `${src.cut} ` : ""}T{src.take_no}
+                  </span>
+                )}
+              </>
+            );
+            return src?.take_no != null ? (
+              <button
+                type="button"
+                key={i.order}
+                className="ref-single link"
+                title={`${tip} · 테이크 ${src.take_no}로 이동`}
+                onClick={() => window.dispatchEvent(new CustomEvent("shotlog:focus-take", { detail: { cut: src.cut, take_no: src.take_no } }))}
+              >
+                {inner}
+              </button>
+            ) : (
+              <span key={i.order} className="ref-single" title={tip}>
+                {inner}
+              </span>
+            );
+          })}
           {!take.groups.length && !singles.length && <span className="dim">없음</span>}
         </div>
       </div>
@@ -141,6 +169,34 @@ export function TakeRow({ take, checked, onCheck, onChanged, onJumpGroup }: Prop
         </div>
       )}
     </div>
+  );
+}
+
+const ROLE: Record<string, string> = {
+  first_frame: "첫 프레임",
+  last_frame: "끝 프레임",
+  mid_frame: "중간 프레임",
+  base_frame: "기준 프레임",
+  character_ref: "캐릭터",
+  motion_ref: "모션",
+};
+
+function KindIcon({ video }: { video: boolean }) {
+  return (
+    <span className={`kind-icon ${video ? "video" : "image"}`} role="img" aria-label={video ? "영상" : "이미지"} title={video ? "영상" : "이미지"}>
+      {video ? (
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+          <rect x="1.5" y="3" width="13" height="10" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M6.5 5.8v4.4l3.8-2.2z" fill="currentColor" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+          <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          <circle cx="5.5" cy="6.2" r="1.3" fill="currentColor" />
+          <path d="M2.5 12l3.8-3.8 2.4 2.4 2-2 2.8 2.8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+        </svg>
+      )}
+    </span>
   );
 }
 

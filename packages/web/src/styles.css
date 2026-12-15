@@ -96,7 +96,7 @@ figure { margin: 0; font-size: 11px; color: #8a909c; display: flex; flex-directi
 .cut-panel { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; cursor: auto; }
 .cut-panel header { display: flex; align-items: baseline; gap: 12px; }
 .cut-panel h2 { margin: 0; font-size: 18px; }
-.take { display: grid; grid-template-columns: 26px 208px minmax(0, 3fr) minmax(220px, 1.3fr) auto; gap: 16px; padding: 12px; border-radius: 10px; background: var(--panel2); border: 2px solid #22252d; }
+.take { display: grid; grid-template-columns: 52px 26px 208px minmax(0, 3fr) minmax(220px, 1.3fr) auto; gap: 16px; padding: 12px; border-radius: 10px; background: var(--panel2); border: 2px solid #22252d; }
 .take.checked { background: #18213a; border-color: #3a5fa8; }
 .take.fixed { background: #221b0e; border: 3px solid var(--fix); }
 .take.fixed .take-title strong { color: var(--fix); }
@@ -136,7 +136,7 @@ figure { margin: 0; font-size: 11px; color: #8a909c; display: flex; flex-directi
 .notes textarea { margin-top: auto; resize: none; background: transparent; border: 1px dashed transparent; border-radius: 6px; color: var(--text); font: inherit; font-size: 13px; padding: 4px 6px; }
 .notes textarea:hover, .notes textarea:focus { border-color: var(--line2); background: #121419; outline: none; }
 .take-actions { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
-.take-detail { grid-column: 2 / -1; display: grid; grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr); gap: 20px; border-top: 1px solid var(--line); padding-top: 12px; }
+.take-detail { grid-column: 3 / -1; display: grid; grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr); gap: 20px; border-top: 1px solid var(--line); padding-top: 12px; }
 .prompt { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 1.6; }
 .neg { font-size: 12px; color: var(--dim); }
 .chip { position: relative; display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px 1px 2px; border-radius: 999px; background: #25324a; color: #cfe0ff; font-size: 13px; vertical-align: middle; }
@@ -180,6 +180,14 @@ figure { margin: 0; font-size: 11px; color: #8a909c; display: flex; flex-directi
 .diff-text .add { background: #17301f; color: #8fd3a8; }
 .diff-text .del { background: #3a1b18; color: #ff9b8e; text-decoration: line-through; }
 .changed { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; color: #c9cdd6; }
-.take-title .when { font: 600 13px ui-monospace, Consolas, monospace; color: #c9cdd6; background: #22252d; padding: 2px 7px; border-radius: 4px; }
 .panel-title { color: var(--text); font-size: 13px; }
 .scrub { bottom: 8px; }
+.take-when { display: flex; flex-direction: column; align-items: flex-end; font: 12px ui-monospace, Consolas, monospace; color: var(--muted, #8b909c); padding-top: 3px; line-height: 1.35; }
+.take-when strong { font-size: 14px; color: #c9cdd6; font-weight: 600; }
+.kind-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 22px; border-radius: 5px; }
+.kind-icon.video { background: #2a1d33; color: #f0a6ff; }
+.kind-icon.image { background: #16283a; color: #8ec7ff; }
+.ref-single.link { background: none; border: 0; padding: 0; cursor: pointer; position: relative; display: inline-flex; align-items: center; gap: 4px; color: inherit; }
+.ref-single.link:hover .thumb { outline: 2px solid var(--accent); }
+.ref-src { font-size: 11px; color: #8ec7ff; }
+.take.flash { box-shadow: 0 0 0 4px var(--accent); transition: box-shadow 0.3s; }
