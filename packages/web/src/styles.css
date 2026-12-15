@@ -48,9 +48,6 @@ a, .link { color: #8ab4ff; }
 /* canvas */
 .canvas { position: relative; flex: 1; overflow: hidden; cursor: grab; touch-action: none; background:
   radial-gradient(circle, #22262f 1px, transparent 1.2px) var(--gx, 0) var(--gy, 0) / var(--gs, 40px) var(--gs, 40px), var(--bg); user-select: none; }
-.canvas.snapping { background:
-  linear-gradient(to right, rgba(120, 140, 180, 0.22) 1px, transparent 1px) var(--gx, 0) var(--gy, 0) / var(--gs, 40px) var(--gs, 40px),
-  linear-gradient(to bottom, rgba(120, 140, 180, 0.22) 1px, transparent 1px) var(--gx, 0) var(--gy, 0) / var(--gs, 40px) var(--gs, 40px), var(--bg); }
 .canvas.panning { cursor: grabbing; }
 .world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .world > * { position: absolute; }

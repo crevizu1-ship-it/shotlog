@@ -123,7 +123,6 @@ function AssetGroup({ g, highlight, onPlace }: { g: Group; highlight: boolean; o
     const sx = e.clientX;
     const sy = e.clientY;
     const start = worldBox(box);
-    const canvas = document.querySelector(".canvas");
     let moved = false;
     head.setPointerCapture(e.pointerId);
     const move = (ev: PointerEvent) => {
@@ -133,7 +132,6 @@ function AssetGroup({ g, highlight, onPlace }: { g: Group; highlight: boolean; o
       if (!moved) {
         moved = true;
         setDrag(true);
-        canvas?.classList.add("snapping");
       }
       // Show where it will land: snapped to the grid while moving.
       const sxw = Math.round((start.x + dx) / GRID) * GRID - start.x;
@@ -144,7 +142,6 @@ function AssetGroup({ g, highlight, onPlace }: { g: Group; highlight: boolean; o
       head.removeEventListener("pointermove", move);
       head.removeEventListener("pointerup", up);
       head.removeEventListener("pointercancel", up);
-      canvas?.classList.remove("snapping");
       if (!moved) {
         setOpen((o) => !o);
         return;
