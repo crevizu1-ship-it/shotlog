@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api, type Take } from "../api";
 import { usePersisted } from "../hooks";
 import { cutLabel, shortTime } from "../util";
@@ -8,6 +8,8 @@ import { TakeRow } from "./TakeRow";
 export const GROUP_COLORS = ["#3FB8A9", "#E8A04A", "#8C7BFF", "#5A9BEF", "#E0697A", "#8FBF5A"];
 const DEFAULT_COLOR = GROUP_COLORS[0];
 
+export type PickMode = "only" | "toggle" | "add" | "clear";
+
 type Row = { take: Take } | { group: NonNullable<Take["group"]>; takes: Take[] };
 
 /** The takes of one cut in one time-ordered list; related takes sit in labeled boxes placed at their first take. */
@@ -15,11 +17,12 @@ export function CutPanel({ cut, takes, selected, onSelect, onChanged, onJumpGrou
   cut: string;
   takes: Take[] | undefined;
   selected: Set<string>;
-  onSelect: (t: Take, v: boolean) => void;
+  onSelect: (ts: Take[], mode: PickMode) => void;
   onChanged: () => void;
   onJumpGroup: (id: number) => void;
   onClose: () => void;
 }) {
+  const anchor = useRef<string | null>(null);
   const [order, setOrder] = usePersisted<"old" | "new">("takeOrder", "old");
   const t0 = (t: Take) => Date.parse(t.started_at ?? t.created_at) || 0;
   const sorted = takes && [...takes].sort((a, b) => (order === "old" ? 1 : -1) * (t0(a) - t0(b) || a.run_id - b.run_id || a.index - b.index));
@@ -38,6 +41,15 @@ export function CutPanel({ cut, takes, selected, onSelect, onChanged, onJumpGrou
       rows.push(b);
     }
   }
+  const keyOf = (t: Take) => `${t.run_id}-${t.index}`;
+  const pick = (t: Take, how: "only" | "toggle" | "shift") => {
+    const list = sorted ?? [];
+    const a = anchor.current ? list.findIndex((x) => keyOf(x) === anchor.current) : -1;
+    const b = list.findIndex((x) => keyOf(x) === keyOf(t));
+    if (how === "shift" && a >= 0 && b >= 0) return onSelect(list.slice(Math.min(a, b), Math.max(a, b) + 1), "add");
+    anchor.current = keyOf(t);
+    onSelect([t], how === "shift" ? "add" : how);
+  };
   const mine = (sorted ?? []).filter((t) => selected.has(`${t.cut}/${t.take_no}`));
   const row = (t: Take) => (
     <TakeRow
@@ -45,7 +57,7 @@ export function CutPanel({ cut, takes, selected, onSelect, onChanged, onJumpGrou
       take={t}
       showOrigin={t.cut !== cut}
       checked={selected.has(`${t.cut}/${t.take_no}`)}
-      onCheck={(v) => onSelect(t, v)}
+      onPick={(how) => pick(t, how)}
       onChanged={onChanged}
       onJumpGroup={onJumpGroup}
     />
@@ -56,7 +68,7 @@ export function CutPanel({ cut, takes, selected, onSelect, onChanged, onJumpGrou
         <h2>
           {cutLabel(cut)} · 테이크 {takes?.length ?? "…"}개
         </h2>
-        <span className="dim">시간순 · 관련된 테이크는 상자로 묶기 · 상자 머리를 누르면 접힘</span>
+        <span className="dim">클릭 = 하나 선택 · Shift = 범위 추가 · Ctrl = 하나씩 더하기/빼기 · 상자 머리를 누르면 접힘</span>
         <div className="spacer" />
         <div role="group" aria-label="테이크 정렬" className="seg-group">
           <button type="button" className={`seg${order === "old" ? " on" : ""}`} aria-pressed={order === "old"} onClick={() => setOrder("old")}>
@@ -75,7 +87,7 @@ export function CutPanel({ cut, takes, selected, onSelect, onChanged, onJumpGrou
             const label = prompt("상자 이름", "새 그룹");
             if (!label?.trim()) return;
             await api.createTakeGroup(cut, label.trim(), DEFAULT_COLOR, mine.map((t) => ({ cut: t.cut, take_no: t.take_no })));
-            mine.forEach((t) => onSelect(t, false));
+            onSelect(mine, "clear");
             onChanged();
           }}
         >

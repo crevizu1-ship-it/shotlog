@@ -37809,10 +37809,14 @@ function serverEntry() {
     if (fs6.existsSync(f)) return f;
   throw new Error("viewer server not built (run npm run build)");
 }
+var builds = {};
 async function probe(port) {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/api/project`, { signal: AbortSignal.timeout(800) });
-    return r.ok ? (await r.json()).project ?? "?" : "?";
+    if (!r.ok) return "?";
+    const j = await r.json();
+    builds[port] = j.build ?? null;
+    return j.project ?? "?";
   } catch (e) {
     const code = e?.cause?.code;
     return code === "ECONNREFUSED" || e?.name === "TimeoutError" ? null : "?";
@@ -37823,14 +37827,25 @@ function openBrowser(url2) {
   spawn2(cmd, args, { detached: true, stdio: "ignore" }).unref();
 }
 async function startViewer(project2) {
+  const entry = serverEntry();
+  const st = fs6.statSync(entry);
+  const current = `${st.size}-${Math.round(st.mtimeMs)}`;
   let free = 0;
   for (let p = 7420; p < 7440; p++) {
-    const who = await probe(p);
-    if (who && who !== "?" && same(who, project2)) return { url: `http://127.0.0.1:${p}`, started: false };
+    let who = await probe(p);
+    if (who && who !== "?" && same(who, project2)) {
+      if (builds[p] === current) return { url: `http://127.0.0.1:${p}`, started: false };
+      await fetch(`http://127.0.0.1:${p}/api/shutdown`, { method: "POST", headers: { "x-shotlog": "shutdown" } }).catch(() => {
+      });
+      for (let i = 0; i < 15 && who; i++) {
+        await new Promise((r) => setTimeout(r, 200));
+        who = await probe(p);
+      }
+    }
     if (who === null && !free) free = p;
   }
   if (!free) throw new Error("no free port in 7420-7439");
-  const child = spawn2(process.execPath, ["--disable-warning=ExperimentalWarning", serverEntry(), project2], {
+  const child = spawn2(process.execPath, ["--disable-warning=ExperimentalWarning", entry, project2], {
     detached: true,
     stdio: "ignore",
     env: { ...process.env, SHOTLOG_PORT: String(free), SHOTLOG_PROJECT: project2 },

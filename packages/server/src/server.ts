@@ -31,6 +31,17 @@ import {
   setNote,
   ValidationError,
 } from "./query.js";
+
+/** Identifies the server code that is running, so a launcher can tell an old viewer from a current one. */
+export function buildStamp(file: string): string {
+  try {
+    const st = fs.statSync(file);
+    return `${st.size}-${Math.round(st.mtimeMs)}`;
+  } catch {
+    return "unknown";
+  }
+}
+const BUILD = buildStamp(process.argv[1] ?? "");
 import { STAGES } from "./types.js";
 
 const MIME: Record<string, string> = {
@@ -153,7 +164,13 @@ export function createServer(cfg: Config, db: DB) {
     const [, a, b, c] = parts;
 
     if (method === "GET" && a === "health") return json(res, 200, { ok: true, name: "shotlog" });
-    if (method === "GET" && a === "project") return json(res, 200, { project: cfg.project, dataDir: cfg.dataDir });
+    if (method === "GET" && a === "project") return json(res, 200, { project: cfg.project, dataDir: cfg.dataDir, build: BUILD });
+    // Lets a newer launcher replace this viewer. The custom header keeps web pages from calling it (they would need CORS).
+    if (method === "POST" && a === "shutdown" && req.headers["x-shotlog"] === "shutdown") {
+      json(res, 200, { ok: true });
+      setTimeout(() => process.exit(0), 100);
+      return;
+    }
 
     if (a === "runs") {
       if (method === "GET" && !b) {

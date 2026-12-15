@@ -3,7 +3,7 @@ import { api, type Cut, type Group, type Take } from "./api";
 import { Canvas, type CanvasHandle, type View } from "./components/Canvas";
 import { Compare } from "./components/Compare";
 import { CutClip } from "./components/CutClip";
-import { CutPanel } from "./components/CutPanel";
+import { CutPanel, type PickMode } from "./components/CutPanel";
 import { GroupBox } from "./components/RefNode";
 import { Ruler } from "./components/Ruler";
 import { usePersisted } from "./hooks";
@@ -129,12 +129,20 @@ export function App() {
   }, [setExpanded]);
 
   const toggleCut = (id: string) => setExpanded((e) => (e.includes(id) ? e.filter((x) => x !== id) : [...e, id]));
-  const select = (t: Take, v: boolean) =>
+  /** Click picks one take (others cleared); Ctrl toggles one; Shift adds a range; "clear" drops the given takes. */
+  const select = (ts: Take[], mode: PickMode) =>
     setSelected((m) => {
+      const key = (t: Take) => `${t.cut}/${t.take_no}`;
+      if (mode === "only") {
+        const t = ts[0];
+        if (m.size === 1 && m.has(key(t))) return new Map();
+        return new Map([[key(t), { cut: t.cut, take_no: t.take_no }]]);
+      }
       const n = new Map(m);
-      const key = `${t.cut}/${t.take_no}`;
-      if (v) n.set(key, { cut: t.cut, take_no: t.take_no });
-      else n.delete(key);
+      for (const t of ts) {
+        if (mode === "clear" || (mode === "toggle" && n.has(key(t)))) n.delete(key(t));
+        else n.set(key(t), { cut: t.cut, take_no: t.take_no });
+      }
       return n;
     });
   const jumpGroup = (id: number) => {

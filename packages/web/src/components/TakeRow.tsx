@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api, type Take } from "../api";
 import { providerName, shortTime } from "../util";
 import { NotesCell } from "./NotesCell";
@@ -8,7 +8,8 @@ import { RefNode, Thumb } from "./RefNode";
 interface Props {
   take: Take;
   checked: boolean;
-  onCheck: (v: boolean) => void;
+  /** Select this take: plain click = only this, Ctrl = toggle, Shift = range. */
+  onPick: (how: "only" | "toggle" | "shift") => void;
   onChanged: () => void;
   onJumpGroup: (groupId: number) => void;
   /** Show the name it was recorded under (it was traced to this cut). */
@@ -16,7 +17,17 @@ interface Props {
 }
 
 /** One take of a cut (row in the take list). Reusable by a later vertical 콘티북 view. */
-export function TakeRow({ take, checked, onCheck, onChanged, onJumpGroup, showOrigin }: Props) {
+export function TakeRow({ take, checked, onPick, onChanged, onJumpGroup, showOrigin }: Props) {
+  const down = useRef<{ x: number; y: number } | null>(null);
+  const how = (e: React.MouseEvent): "only" | "toggle" | "shift" => (e.shiftKey ? "shift" : e.ctrlKey || e.metaKey ? "toggle" : "only");
+  // A click on the row itself (not a button, link, field or a drag of the canvas) selects it.
+  const rowClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const t = e.target as HTMLElement;
+    if (t.closest("button, a, input, textarea, select, label, .take-detail, .notes")) return;
+    if (down.current && Math.hypot(e.clientX - down.current.x, e.clientY - down.current.y) > 4) return;
+    if (window.getSelection()?.toString()) return;
+    onPick(how(e));
+  };
   const [open, setOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<number[]>([]);
   const fixed = take.fixedFor.length > 0;
@@ -33,13 +44,33 @@ export function TakeRow({ take, checked, onCheck, onChanged, onJumpGroup, showOr
   ].filter(Boolean);
 
   return (
-    <div className={`take${fixed ? " fixed" : ""}${checked ? " checked" : ""}`} id={`take-${take.cut}-${take.take_no}`}>
+    <div
+      className={`take${fixed ? " fixed" : ""}${checked ? " checked" : ""}`}
+      id={`take-${take.cut}-${take.take_no}`}
+      onPointerDown={(e) => (down.current = { x: e.clientX, y: e.clientY })}
+      onClick={rowClick}
+    >
       <time className="take-when" dateTime={take.started_at ?? take.created_at}>
         <span>{day}</span>
         <strong>{hm}</strong>
       </time>
       <label className="take-check">
-        <input type="checkbox" checked={checked} onChange={(e) => onCheck(e.target.checked)} aria-label={`테이크 ${take.take_no} 비교 선택`} />
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={() => {}}
+          onClick={(e) => {
+            e.preventDefault();
+            onPick(how(e));
+          }}
+          onKeyDown={(e) => {
+            if (e.key === " ") {
+              e.preventDefault();
+              onPick(e.shiftKey ? "shift" : "toggle");
+            }
+          }}
+          aria-label={`테이크 ${take.take_no} 선택 (Shift 범위, Ctrl 추가)`}
+        />
       </label>
       <div className="take-thumb">
         <Thumb asset={a} w={208} h={117} title={a.path ?? undefined} />

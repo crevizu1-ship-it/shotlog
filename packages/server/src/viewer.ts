@@ -16,10 +16,14 @@ function serverEntry(): string {
   throw new Error("viewer server not built (run npm run build)");
 }
 
+const builds: Record<number, string | null> = {};
 async function probe(port: number): Promise<string | null | "?"> {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/api/project`, { signal: AbortSignal.timeout(800) });
-    return r.ok ? (((await r.json()) as { project?: string }).project ?? "?") : "?";
+    if (!r.ok) return "?";
+    const j = (await r.json()) as { project?: string; build?: string };
+    builds[port] = j.build ?? null;
+    return j.project ?? "?";
   } catch (e) {
     const code = (e as { cause?: { code?: string } })?.cause?.code;
     return code === "ECONNREFUSED" || (e as Error)?.name === "TimeoutError" ? null : "?";
@@ -33,14 +37,25 @@ export function openBrowser(url: string) {
 }
 
 export async function startViewer(project: string): Promise<{ url: string; started: boolean }> {
+  const entry = serverEntry();
+  const st = fs.statSync(entry);
+  const current = `${st.size}-${Math.round(st.mtimeMs)}`;
   let free = 0;
   for (let p = 7420; p < 7440; p++) {
-    const who = await probe(p);
-    if (who && who !== "?" && same(who, project)) return { url: `http://127.0.0.1:${p}`, started: false };
+    let who = await probe(p);
+    if (who && who !== "?" && same(who, project)) {
+      if (builds[p] === current) return { url: `http://127.0.0.1:${p}`, started: false };
+      // An older viewer of this project: ask it to stop so the current one takes its place.
+      await fetch(`http://127.0.0.1:${p}/api/shutdown`, { method: "POST", headers: { "x-shotlog": "shutdown" } }).catch(() => {});
+      for (let i = 0; i < 15 && who; i++) {
+        await new Promise((r) => setTimeout(r, 200));
+        who = await probe(p);
+      }
+    }
     if (who === null && !free) free = p;
   }
   if (!free) throw new Error("no free port in 7420-7439");
-  const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", serverEntry(), project], {
+  const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", entry, project], {
     detached: true,
     stdio: "ignore",
     env: { ...process.env, SHOTLOG_PORT: String(free), SHOTLOG_PROJECT: project },

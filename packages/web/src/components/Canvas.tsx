@@ -142,9 +142,17 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(
     e.preventDefault();
     const start = { x: e.clientX, y: e.clientY, vx: viewRef.current.x, vy: viewRef.current.y };
     const el = e.currentTarget as HTMLElement;
-    el.setPointerCapture(e.pointerId);
-    el.classList.add("panning");
-    const move = (ev: PointerEvent) => setView((v) => ({ ...v, x: start.vx + ev.clientX - start.x, y: start.vy + ev.clientY - start.y }));
+    // Capture only once it is a drag, so a plain click still reaches what is under it (e.g. a take row).
+    let dragging = false;
+    const move = (ev: PointerEvent) => {
+      if (!dragging) {
+        if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 4) return;
+        dragging = true;
+        el.setPointerCapture(e.pointerId);
+        el.classList.add("panning");
+      }
+      setView((v) => ({ ...v, x: start.vx + ev.clientX - start.x, y: start.vy + ev.clientY - start.y }));
+    };
     const up = () => {
       el.classList.remove("panning");
       el.removeEventListener("pointermove", move);

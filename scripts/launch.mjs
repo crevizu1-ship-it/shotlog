@@ -26,10 +26,14 @@ async function pickProject() {
 
 const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
+const builds = {};
 async function probe(port) {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/api/project`, { signal: AbortSignal.timeout(800) });
-    return r.ok ? ((await r.json()).project ?? "?") : "?";
+    if (!r.ok) return "?";
+    const j = await r.json();
+    builds[port] = j.build ?? null;
+    return j.project ?? "?";
   } catch (e) {
     return e?.cause?.code === "ECONNREFUSED" || e?.name === "TimeoutError" ? null : "?";
   }
@@ -55,14 +59,31 @@ if (!built || process.argv.includes("--build")) {
   if (!run(["run", "build"])) process.exit(1);
 }
 
+const entry = path.join(root, "packages/server/dist/index.js");
+const st = fs.statSync(entry);
+const current = `${st.size}-${Math.round(st.mtimeMs)}`;
+
 let port = Number(process.env.SHOTLOG_PORT) || 0;
 if (!port) {
   for (let p = 7420; p < 7440; p++) {
-    const who = await probe(p);
+    let who = await probe(p);
     if (who && who !== "?" && same(who, project)) {
-      console.log(`[shotlog] 이미 실행 중: http://127.0.0.1:${p}`);
-      open(`http://127.0.0.1:${p}`);
-      process.exit(0);
+      if (builds[p] === current) {
+        console.log(`[shotlog] 이미 실행 중: http://127.0.0.1:${p}`);
+        open(`http://127.0.0.1:${p}`);
+        process.exit(0);
+      }
+      // An older version of the viewer: ask it to stop, then start the current one in its place.
+      console.log(`[shotlog] 예전 버전이 ${p}번에서 실행 중이라 새 버전으로 바꿉니다.`);
+      await fetch(`http://127.0.0.1:${p}/api/shutdown`, { method: "POST", headers: { "x-shotlog": "shutdown" } }).catch(() => {});
+      for (let i = 0; i < 15 && who; i++) {
+        await sleep(200);
+        who = await probe(p);
+      }
+      if (who) {
+        console.log(`[shotlog] 예전 창(${p}번)이 스스로 꺼지지 않아요. 그 검은 창은 닫아도 됩니다.`);
+        continue;
+      }
     }
     if (who === null) {
       port = p;

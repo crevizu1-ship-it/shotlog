@@ -1259,6 +1259,15 @@ function deleteTakeGroup(db2, id) {
 }
 
 // packages/server/src/server.ts
+function buildStamp(file) {
+  try {
+    const st = fs6.statSync(file);
+    return `${st.size}-${Math.round(st.mtimeMs)}`;
+  } catch {
+    return "unknown";
+  }
+}
+var BUILD = buildStamp(process.argv[1] ?? "");
 var MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -1362,7 +1371,12 @@ function createServer(cfg2, db2) {
     if (parts[0] !== "api") return serveWeb(req, res, url.pathname);
     const [, a, b, c] = parts;
     if (method === "GET" && a === "health") return json(res, 200, { ok: true, name: "shotlog" });
-    if (method === "GET" && a === "project") return json(res, 200, { project: cfg2.project, dataDir: cfg2.dataDir });
+    if (method === "GET" && a === "project") return json(res, 200, { project: cfg2.project, dataDir: cfg2.dataDir, build: BUILD });
+    if (method === "POST" && a === "shutdown" && req.headers["x-shotlog"] === "shutdown") {
+      json(res, 200, { ok: true });
+      setTimeout(() => process.exit(0), 100);
+      return;
+    }
     if (a === "runs") {
       if (method === "GET" && !b) {
         const limit = q("limit") ? intParam(q("limit"), "limit") : void 0;
