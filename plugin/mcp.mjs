@@ -37873,14 +37873,12 @@ function serverEntry() {
     if (fs6.existsSync(f)) return f;
   throw new Error("viewer server not built (run npm run build)");
 }
-var builds = {};
 async function probe(port) {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/api/project`, { signal: AbortSignal.timeout(800) });
     if (!r.ok) return "?";
     const j = await r.json();
-    builds[port] = j.build ?? null;
-    return j.project ?? "?";
+    return j.project ? { project: j.project, build: j.build ?? null, hub: !!j.hub } : "?";
   } catch (e) {
     const code = e?.cause?.code;
     return code === "ECONNREFUSED" || e?.name === "TimeoutError" ? null : "?";
@@ -37890,15 +37888,38 @@ function openBrowser(url2) {
   const [cmd, args] = process.platform === "win32" ? ["cmd", ["/c", "start", "", url2]] : [process.platform === "darwin" ? "open" : "xdg-open", [url2]];
   spawn2(cmd, args, { detached: true, stdio: "ignore" }).unref();
 }
+async function openIn(port, project2) {
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/api/projects/open`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-shotlog": "open" },
+      body: JSON.stringify({ folder: project2 })
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    return `http://127.0.0.1:${port}/?project=${encodeURIComponent(j.key)}`;
+  } catch {
+    return null;
+  }
+}
 async function startViewer(project2) {
   const entry = serverEntry();
   const st = fs6.statSync(entry);
   const current = `${st.size}-${Math.round(st.mtimeMs)}`;
+  const keep = [];
+  const [from, to] = (process.env.SHOTLOG_PORTS ?? "7420-7439").split("-").map(Number);
   let free = 0;
-  for (let p = 7420; p < 7440; p++) {
+  for (let p = from; p <= to; p++) {
     let who = await probe(p);
-    if (who && who !== "?" && same(who, project2)) {
-      if (builds[p] === current) return { url: `http://127.0.0.1:${p}`, started: false };
+    if (who && who !== "?") {
+      if (who.hub && who.build === current) {
+        const url2 = await openIn(p, project2);
+        if (url2) return { url: url2, started: false };
+      }
+      if (who.hub) {
+        const list = await fetch(`http://127.0.0.1:${p}/api/projects`).then((r) => r.json()).catch(() => null);
+        for (const x of list?.projects ?? []) keep.push(x.folder);
+      } else keep.push(who.project);
       await fetch(`http://127.0.0.1:${p}/api/shutdown`, { method: "POST", headers: { "x-shotlog": "shutdown" } }).catch(() => {
       });
       for (let i = 0; i < 15 && who; i++) {
@@ -37912,14 +37933,14 @@ async function startViewer(project2) {
   const child = spawn2(process.execPath, ["--disable-warning=ExperimentalWarning", entry, project2], {
     detached: true,
     stdio: "ignore",
-    env: { ...process.env, SHOTLOG_PORT: String(free), SHOTLOG_PROJECT: project2 },
+    env: { ...process.env, SHOTLOG_PORT: String(free), SHOTLOG_PROJECT: project2, SHOTLOG_ALSO: keep.filter((k) => !same(k, project2)).join("|") },
     windowsHide: true
   });
   child.unref();
   for (let i = 0; i < 50; i++) {
     await new Promise((r) => setTimeout(r, 200));
     const who = await probe(free);
-    if (who && who !== "?") return { url: `http://127.0.0.1:${free}`, started: true };
+    if (who && who !== "?") return { url: await openIn(free, project2) ?? `http://127.0.0.1:${free}`, started: true };
   }
   throw new Error("viewer did not start");
 }

@@ -1,3 +1,4 @@
+import { BASE } from "../api";
 import type { ClipLayout, TimelineMode } from "../layout";
 import { CLIP, clipFixed } from "../layout";
 import { cutLabel, secs } from "../util";
@@ -17,7 +18,7 @@ interface Props {
 export function CutClip({ item, mode, pxPerSec, expanded, onToggle }: Props) {
   const { cut } = item;
   const fixed = clipFixed(cut);
-  const thumb = fixed ? `/api/thumbs/${fixed.asset_id}` : null;
+  const thumb = fixed ? `${BASE}/api/thumbs/${fixed.asset_id}` : null;
   const label = cutLabel(cut.id);
   const prev = mode === "time" && cut.prev_duration_sec != null ? cut.prev_duration_sec : null;
   return (

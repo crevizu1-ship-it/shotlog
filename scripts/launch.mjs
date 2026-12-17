@@ -1,5 +1,5 @@
-// shotlog.bat runs this: build if needed, start the viewer for a project
-// folder, open the browser. One server per project; ports 7420-7439.
+// shotlog.bat runs this: build if needed, then open the project in the one shared viewer
+// (starting it if none runs). Ports 7420-7439 are picked automatically.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -26,20 +26,34 @@ async function pickProject() {
 
 const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
-const builds = {};
 async function probe(port) {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/api/project`, { signal: AbortSignal.timeout(800) });
     if (!r.ok) return "?";
     const j = await r.json();
-    builds[port] = j.build ?? null;
-    return j.project ?? "?";
+    return j.project ? { project: j.project, build: j.build ?? null, hub: !!j.hub } : "?";
   } catch (e) {
     return e?.cause?.code === "ECONNREFUSED" || e?.name === "TimeoutError" ? null : "?";
   }
 }
 
+async function openIn(port, folder) {
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/api/projects/open`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-shotlog": "open" },
+      body: JSON.stringify({ folder }),
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    return `http://127.0.0.1:${port}/?project=${encodeURIComponent(j.key)}`;
+  } catch {
+    return null;
+  }
+}
+
 function open(url) {
+  if (process.env.SHOTLOG_NO_OPEN) return console.log(`[shotlog] (브라우저 열기 생략) ${url}`);
   if (win) spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore" }).unref();
   else spawn(process.platform === "darwin" ? "open" : "xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
 }
@@ -63,49 +77,65 @@ const entry = path.join(root, "packages/server/dist/index.js");
 const st = fs.statSync(entry);
 const current = `${st.size}-${Math.round(st.mtimeMs)}`;
 
+// One viewer serves every project: reuse a running current one, replace older ones (keeping their projects).
+const keep = [];
+// SHOTLOG_PORTS=7450-7469 moves the range (for trying things out next to a running viewer).
+const [FROM, TO] = (process.env.SHOTLOG_PORTS ?? "7420-7439").split("-").map(Number);
 let port = Number(process.env.SHOTLOG_PORT) || 0;
 if (!port) {
-  for (let p = 7420; p < 7440; p++) {
+  for (let p = FROM; p <= TO; p++) {
     let who = await probe(p);
-    if (who && who !== "?" && same(who, project)) {
-      if (builds[p] === current) {
-        console.log(`[shotlog] 이미 실행 중: http://127.0.0.1:${p}`);
-        open(`http://127.0.0.1:${p}`);
-        process.exit(0);
+    if (who && who !== "?") {
+      if (who.hub && who.build === current) {
+        const url = await openIn(p, project);
+        if (url) {
+          console.log("[shotlog] 이미 켜진 화면에 이 프로젝트를 열었습니다.");
+          open(url);
+          process.exit(0);
+        }
       }
-      // An older version of the viewer: ask it to stop, then start the current one in its place.
-      console.log(`[shotlog] 예전 버전이 ${p}번에서 실행 중이라 새 버전으로 바꿉니다.`);
+      console.log("[shotlog] 예전 버전 화면을 새 버전으로 바꿉니다.");
+      if (who.hub) {
+        const list = await fetch(`http://127.0.0.1:${p}/api/projects`).then((r) => r.json()).catch(() => null);
+        for (const x of list?.projects ?? []) keep.push(x.folder);
+      } else keep.push(who.project);
       await fetch(`http://127.0.0.1:${p}/api/shutdown`, { method: "POST", headers: { "x-shotlog": "shutdown" } }).catch(() => {});
       for (let i = 0; i < 15 && who; i++) {
         await sleep(200);
         who = await probe(p);
       }
       if (who) {
-        console.log(`[shotlog] 예전 창(${p}번)이 스스로 꺼지지 않아요. 그 검은 창은 닫아도 됩니다.`);
+        console.log("[shotlog] 예전 화면 창이 스스로 꺼지지 않아요. 그 검은 창은 닫아도 됩니다.");
         continue;
       }
     }
-    if (who === null) {
-      port = p;
-      break;
-    }
+    if (who === null && !port) port = p;
   }
 }
 if (!port) {
-  console.error("[shotlog] 빈 포트(7420-7439)가 없습니다.");
+  console.error("[shotlog] 화면을 띄울 자리가 없습니다 (7420-7439 모두 사용 중).");
   process.exit(1);
 }
 
-const url = `http://127.0.0.1:${port}`;
 const server = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", path.join(root, "packages/server/dist/index.js"), project], {
   cwd: root,
   stdio: "inherit",
-  env: { ...process.env, SHOTLOG_PORT: String(port), SHOTLOG_PROJECT: project },
+  env: {
+    ...process.env,
+    SHOTLOG_PORT: String(port),
+    SHOTLOG_PROJECT: project,
+    SHOTLOG_ALSO: keep.filter((k) => !same(k, project)).join("|"),
+  },
 });
 server.on("exit", (code) => process.exit(code ?? 0));
+let url = `http://127.0.0.1:${port}`;
 for (let i = 0; i < 50; i++) {
   await sleep(200);
-  if ((await probe(port)) && (await probe(port)) !== "?") break;
+  const who = await probe(port);
+  if (who && who !== "?") {
+    url = (await openIn(port, project)) ?? url;
+    break;
+  }
 }
-console.log(`[shotlog] ${url}  (이 창을 닫으면 꺼집니다)`);
+console.log("[shotlog] 화면을 열었습니다. 다른 프로젝트의 shotlog.bat도 이 화면에 함께 열립니다. (이 창을 닫으면 꺼집니다)");
 open(url);

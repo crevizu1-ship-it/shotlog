@@ -236,3 +236,5 @@ figure { margin: 0; font-size: 11px; color: #8a909c; display: flex; flex-directi
 .asset-group-head { cursor: grab; }
 .asset-group.dragging .asset-group-head { cursor: grabbing; }
 .asset-area .reset { margin-left: 10px; font-size: 12px; }
+.project-pick select { background: var(--panel2, #1a1d24); color: var(--text); border: 1px solid #343a47; border-radius: 6px; padding: 3px 6px; font: inherit; font-size: 13px; max-width: 360px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Cut, type Group, type Take } from "./api";
+import { api, PROJECT, type Cut, type Group, type Take } from "./api";
 import { Canvas, type CanvasHandle, type View } from "./components/Canvas";
 import { Compare } from "./components/Compare";
 import { CutClip } from "./components/CutClip";
 import { CutPanel, type PickMode } from "./components/CutPanel";
 import { AssetArea } from "./components/AssetPanel";
+import { ProjectPicker } from "./components/ProjectPicker";
 import { Ruler } from "./components/Ruler";
 import { usePersisted } from "./hooks";
 import { CLIP_TOTAL_H, layoutClips, TAKES_Y, totalSeconds, type TimelineMode } from "./layout";
@@ -53,6 +54,12 @@ export function App() {
       });
       setError(null);
     } catch (e) {
+      // The project picked last time is gone: show the viewer's default instead.
+      if (PROJECT && /no project/.test((e as Error).message)) {
+        localStorage.removeItem("shotlog.project");
+        location.replace(location.pathname);
+        return;
+      }
       setError((e as Error).message);
     }
   }, []);
@@ -173,7 +180,7 @@ export function App() {
       <header className="topbar">
         <strong className="logo">shotlog</strong>
         <span className="dim">
-          {data?.project ?? "…"} · {estimated ? "~" : ""}
+          <ProjectPicker current={data?.project ?? "…"} /> · {estimated ? "~" : ""}
           {clock(total)} · 컷 {mainCuts.length} · 테이크 {takeCount}
           {data?.credits ? ` · 크레딧 ${data.credits}` : ""}
         </span>

@@ -2,8 +2,8 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { dataPaths, type Config } from "./config.js";
-import type { DB } from "./db.js";
+import { dataPaths } from "./config.js";
+import type { Hub, ProjectCtx } from "./hub.js";
 import { scanInbox } from "./ingest.js";
 import { addMember, createGroup, GroupError, placeGroup, removeMember, resetGroupPlaces, updateGroup } from "./groups.js";
 import { checkInputs } from "./inspect.js";
@@ -87,8 +87,14 @@ class HttpError extends Error {
 }
 
 function json(res: http.ServerResponse, status: number, body: unknown) {
+  sendJson(res, status, body, "");
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown, prefix: string) {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-  res.end(JSON.stringify(body));
+  let text = JSON.stringify(body);
+  if (prefix) text = text.replace(/"\/api\/(thumbs|files)\//g, `"${prefix}/api/$1/`);
+  res.end(text);
 }
 
 async function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
@@ -151,26 +157,67 @@ function intParam(v: string | undefined, name: string): number {
   return n;
 }
 
-export function createServer(cfg: Config, db: DB) {
-  const paths = dataPaths(cfg);
-
+/**
+ * One viewer for every project. Project data lives under /p/<key>/api/…; plain /api/… means the
+ * viewer's default project. /api/projects lists them; a launcher adds a folder with POST /api/projects/open.
+ */
+export function createServer(hub: Hub) {
   async function route(req: http.IncomingMessage, res: http.ServerResponse) {
     const url = new URL(req.url ?? "/", "http://localhost");
-    const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    let parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     const method = req.method ?? "GET";
-    const q = (k: string) => url.searchParams.get(k) ?? undefined;
-
+    let key: string | undefined;
+    if (parts[0] === "p" && parts[1] && parts[2] === "api") {
+      key = parts[1];
+      parts = parts.slice(2);
+    }
     if (parts[0] !== "api") return serveWeb(req, res, url.pathname);
-    const [, a, b, c] = parts;
+    const [, a, b] = parts;
 
     if (method === "GET" && a === "health") return json(res, 200, { ok: true, name: "shotlog" });
-    if (method === "GET" && a === "project") return json(res, 200, { project: cfg.project, dataDir: cfg.dataDir, build: BUILD });
-    // Lets a newer launcher replace this viewer. The custom header keeps web pages from calling it (they would need CORS).
+    // Lets a launcher find, reuse or replace this viewer. The custom header keeps web pages from calling the
+    // changing routes (they would need CORS).
     if (method === "POST" && a === "shutdown" && req.headers["x-shotlog"] === "shutdown") {
       json(res, 200, { ok: true });
       setTimeout(() => process.exit(0), 100);
       return;
     }
+    if (!key && a === "projects") {
+      if (method === "GET" && !b) return json(res, 200, { default: hub.defaultKey, projects: hub.projects() });
+      if (method === "POST" && b === "open" && req.headers["x-shotlog"] === "open") {
+        const body = await readBody(req);
+        if (typeof body.folder !== "string") throw new HttpError(400, "folder is required");
+        try {
+          return json(res, 200, hub.add(body.folder));
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+      }
+    }
+    const ctx = hub.ctx(key);
+    if (!ctx) throw new HttpError(404, `no project ${key ?? ""}`);
+    return projectRoute(ctx, key ? `/p/${encodeURIComponent(ctx.key)}` : "", req, res, url, parts, method);
+  }
+
+  async function projectRoute(
+    ctx: ProjectCtx,
+    prefix: string,
+    req: http.IncomingMessage,
+    res0: http.ServerResponse,
+    url: URL,
+    parts: string[],
+    method: string,
+  ) {
+    const { cfg, db } = ctx;
+    const paths = dataPaths(cfg);
+    const q = (k: string) => url.searchParams.get(k) ?? undefined;
+    const [, a, b, c] = parts;
+    // File and thumbnail links in answers point at this project's own routes.
+    const res = res0;
+    const json = (r: http.ServerResponse, status: number, body: unknown) => sendJson(r, status, body, prefix);
+
+    if (method === "GET" && a === "project")
+      return json(res, 200, { project: cfg.project, dataDir: cfg.dataDir, build: BUILD, hub: true, key: ctx.key, name: ctx.name });
 
     if (a === "runs") {
       if (method === "GET" && !b) {

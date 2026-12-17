@@ -135,7 +135,29 @@ export interface Comparison {
   settings: { key: string; a: unknown; b: unknown }[];
 }
 
+/**
+ * Which project this tab shows: ?project= in the address, else the last one picked, else the viewer's
+ * default. Its data comes from /p/<key>/api/….
+ */
+export const PROJECT: string | null = new URLSearchParams(location.search).get("project") ?? localStorage.getItem("shotlog.project");
+export const BASE = PROJECT ? `/p/${encodeURIComponent(PROJECT)}` : "";
+
+export interface ProjectEntry {
+  key: string;
+  name: string;
+  folder: string;
+}
+
+export function openProject(key: string) {
+  localStorage.setItem("shotlog.project", key);
+  const u = new URL(location.href);
+  u.searchParams.set("project", key);
+  location.assign(u.toString());
+}
+
 async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
+  // Viewer-wide routes stay as they are; project data goes to this tab's project.
+  if (url.startsWith("/api/") && !url.startsWith("/api/projects")) url = BASE + url;
   const r = await fetch(url, {
     method,
     headers: body ? { "content-type": "application/json" } : undefined,
@@ -152,7 +174,8 @@ async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
 }
 
 export const api = {
-  project: () => req<{ project: string }>("GET", "/api/project"),
+  project: () => req<{ project: string; key?: string; name?: string }>("GET", "/api/project"),
+  projects: () => req<{ default: string; projects: ProjectEntry[] }>("GET", "/api/projects"),
   cuts: () => req<Cut[]>("GET", "/api/cuts"),
   takes: (cut: string) => req<Take[]>("GET", `/api/cuts/${encodeURIComponent(cut)}/takes`),
   runs: () => req<RunLite[]>("GET", "/api/runs"),
