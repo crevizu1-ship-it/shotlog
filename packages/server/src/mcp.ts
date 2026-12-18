@@ -30,6 +30,10 @@ import {
   setConti,
   setFixed,
   setTakeGroup,
+  insertCut,
+  moveCut,
+  removeCut,
+  blockCut,
   updateTakeGroup,
   type TakeView,
 } from "./query.js";
@@ -369,6 +373,34 @@ server.registerTool(
     const { cfg, db } = project(p);
     await addMember(cfg, db, group, m);
     return getGroupView(db, group);
+  }),
+);
+
+server.registerTool(
+  "edit_cut",
+  {
+    description:
+      OPT_IN +
+      "Change the video's list of cuts, only when the user asks. insert: a new empty cut after `after` (omit for before the first cut); " +
+      "it is named after the cut before it with a letter (cut_003 → cut_003a) so existing cut names and their records never change. " +
+      "move: put `cut` right after `after`. remove / restore: take a cut out of the video or put it back (its takes and files stay; it shows under 타임라인 밖 기록). " +
+      "block / unblock: 일단 안 씀 — the cut keeps its place, dimmed, and is left out of the video's length.",
+    inputSchema: {
+      project: projectArg,
+      action: z.enum(["insert", "move", "remove", "restore", "block", "unblock"]),
+      cut: z.string().optional().describe("The cut to change (not for insert)"),
+      after: z.string().optional().describe("insert/move: the cut it comes after; omit to put it first"),
+      title: z.string().optional().describe("insert: optional title"),
+    },
+  },
+  wrap(async ({ project: p, action, cut, after, title }) => {
+    const { db } = project(p);
+    if (action === "insert") return { inserted: insertCut(db, after ?? null, title) };
+    if (!cut) throw new Error("cut is required");
+    if (action === "move") moveCut(db, cut, after ?? null);
+    else if (action === "remove" || action === "restore") removeCut(db, cut, action === "remove");
+    else blockCut(db, cut, action === "block");
+    return { ok: true, cut, action };
   }),
 );
 

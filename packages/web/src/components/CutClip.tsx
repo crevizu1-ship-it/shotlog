@@ -27,7 +27,7 @@ export function CutClip({ item, mode, pxPerSec, expanded, onToggle, highlight, o
   return (
     <div
       id={`clip-${cut.id}`}
-      className={`clip ${mode}${highlight ? " hl" : ""}${onPick ? " pickable" : ""}`}
+      className={`clip ${mode}${highlight ? " hl" : ""}${onPick ? " pickable" : ""}${cut.blocked ? " blocked" : ""}`}
       style={{ left: item.x, width: item.w }}
       data-cut={cut.id}
       onClick={onPick ? (e) => !(e.target as HTMLElement).closest("button") && onPick() : undefined}
@@ -50,6 +50,7 @@ export function CutClip({ item, mode, pxPerSec, expanded, onToggle, highlight, o
           <div className="clip-empty">픽스 없음</div>
         )}
         {item.estimated && mode === "time" && <span className="clip-est">길이 미정</span>}
+        {cut.blocked && <span className="clip-blocked">안 씀</span>}
         {prev != null && (
           <>
             <span className="clip-prev" style={{ width: Math.max(4, prev * pxPerSec - 3) }} />

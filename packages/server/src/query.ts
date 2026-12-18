@@ -258,6 +258,107 @@ function naturalCompare(a: string, b: string) {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
 }
 
+/** Cuts with a set place come first in that order; the rest follow by name. */
+function cutOrder(a: { id: string; pos: number | null }, b: { id: string; pos: number | null }) {
+  if (a.pos != null && b.pos != null) return a.pos - b.pos || naturalCompare(a.id, b.id);
+  if (a.pos != null) return -1;
+  if (b.pos != null) return 1;
+  return naturalCompare(a.id, b.id);
+}
+
+/** A cut of the finished video (cut_001, cut_003a …), as opposed to joins, tests and misc records. */
+export const isVideoCut = (id: string) => /^cut_?\d+[a-z]*$/i.test(id);
+
+/** The video's cuts in order, giving every one a place so the order can be edited. */
+function videoOrder(db: DB): string[] {
+  const rows = (db.prepare("SELECT id, pos FROM cut WHERE removed_at IS NULL").all() as { id: string; pos: number | null }[])
+    .filter((c) => isVideoCut(c.id))
+    .sort(cutOrder);
+  const set = db.prepare("UPDATE cut SET pos = ? WHERE id = ?");
+  rows.forEach((c, i) => set.run((i + 1) * 10, c.id));
+  return rows.map((c) => c.id);
+}
+
+/**
+ * Put a new empty cut into the video, after `after` (or before the first cut when null). Cut names never
+ * change, so records keep pointing at the right cut: the new one is named after the cut before it with a
+ * letter (cut_003 → cut_003a, then cut_003b; before the first cut: cut_000a).
+ */
+export function insertCut(db: DB, after: string | null, title?: string | null): string {
+  db.exec("BEGIN");
+  try {
+    const order = videoOrder(db);
+    const i = after == null ? -1 : order.indexOf(after);
+    if (after != null && i < 0) throw new ValidationError(`no cut ${after} in the video`);
+    const base = (after ?? order[0]?.replace(/\d+[a-z]*$/i, (d) => "0".repeat(d.replace(/[a-z]+$/i, "").length)) ?? "cut_000").replace(/[a-z]+$/i, "");
+    const taken = new Set((db.prepare("SELECT id FROM cut").all() as { id: string }[]).map((c) => c.id.toLowerCase()));
+    let id = "";
+    for (let n = 0; !id || taken.has(id.toLowerCase()); n++) id = base + letters(n);
+    const prev = i < 0 ? 0 : (i + 1) * 10;
+    const next = i + 1 < order.length ? (i + 2) * 10 : prev + 20;
+    db.prepare("INSERT INTO cut (id, title, created_at, pos) VALUES (?, ?, ?, ?)").run(id, title ?? null, new Date().toISOString(), (prev + next) / 2);
+    db.exec("COMMIT");
+    return id;
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+}
+
+/** a, b, … z, aa, ab … */
+function letters(n: number): string {
+  let s = "";
+  n += 1;
+  while (n > 0) {
+    n -= 1;
+    s = String.fromCharCode(97 + (n % 26)) + s;
+    n = Math.floor(n / 26);
+  }
+  return s;
+}
+
+/** Move a cut so it comes right after `after` (null = first). */
+export function moveCut(db: DB, cut: string, after: string | null) {
+  if (cut === after) throw new ValidationError("a cut cannot go after itself");
+  db.exec("BEGIN");
+  try {
+    const order = videoOrder(db).filter((c) => c !== cut);
+    if (!db.prepare("SELECT 1 FROM cut WHERE id = ? AND removed_at IS NULL").get(cut)) throw new ValidationError(`no cut ${cut} in the video`);
+    const i = after == null ? -1 : order.indexOf(after);
+    if (after != null && i < 0) throw new ValidationError(`no cut ${after} in the video`);
+    order.splice(i + 1, 0, cut);
+    const set = db.prepare("UPDATE cut SET pos = ? WHERE id = ?");
+    order.forEach((c, j) => set.run((j + 1) * 10, c));
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+}
+
+/** Mark a cut "not used for now" (or use it again). It keeps its place and everything in it. */
+export function blockCut(db: DB, cut: string, blocked = true) {
+  const r = db.prepare("UPDATE cut SET blocked_at = ? WHERE id = ?").run(blocked ? new Date().toISOString() : null, cut);
+  if (!Number(r.changes)) throw new ValidationError(`no cut ${cut}`);
+}
+
+/** Take a cut out of the video (or put it back). Nothing is deleted: its takes and files stay. */
+export function removeCut(db: DB, cut: string, removed = true) {
+  if (removed) {
+    // An empty cut someone just inserted has nothing to keep: drop it outright.
+    const used = db
+      .prepare(
+        `SELECT (SELECT COUNT(*) FROM run r WHERE r.cut = :c OR EXISTS (SELECT 1 FROM run_assign ra WHERE ra.run_id = r.id AND ra.cut = :c))
+              + (SELECT COUNT(*) FROM pin WHERE cut = :c) + (SELECT COUNT(*) FROM conti WHERE cut = :c) AS n`,
+      )
+      .get({ c: cut }) as { n: number };
+    if (!used.n && db.prepare("DELETE FROM cut WHERE id = ?").run(cut).changes) return;
+  }
+  const r = db.prepare("UPDATE cut SET removed_at = ? WHERE id = ?").run(removed ? new Date().toISOString() : null, cut);
+  if (!Number(r.changes)) throw new ValidationError(`no cut ${cut}`);
+  if (!removed) videoOrder(db); // back in at its old place
+}
+
 function takesFromRuns(db: DB, cut: string, runs: RunView[]): TakeView[] {
   const pins = listPins(db);
   const assign = db.prepare("SELECT cut, reason, confidence FROM run_assign WHERE run_id = ?");
@@ -386,6 +487,12 @@ export interface CutView {
   fixedTake: FixedTake | null;
   /** Storyboard text (콘티북), if any. */
   conti: Conti | null;
+  /** Place in the video once cuts were inserted or moved (null = ordered by name). */
+  pos: number | null;
+  /** Taken out of the video; its takes stay and it can be put back. */
+  removed: boolean;
+  /** Kept in place but not used for now (일단 안 씀). */
+  blocked: boolean;
   /**
    * Length for the proportional (Premiere-style) timeline: the fixed video
    * take's length, else the latest video take's, else the `duration` setting
@@ -412,7 +519,7 @@ function takeNoOf(db: DB, cut: string, assetId: number): number | null {
 export function listCuts(db: DB): CutView[] {
   const cuts = db
     .prepare(
-      `SELECT c.id, c.title, c.created_at,
+      `SELECT c.id, c.title, c.created_at, c.pos, c.removed_at, c.blocked_at,
               (SELECT COUNT(*) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE ${EFF} = c.id) AS takes,
               (SELECT COUNT(*) FROM run r WHERE ${EFF} = c.id) AS attempts,
               (SELECT MAX(ro.take_no) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = c.id) AS last_take,
@@ -429,13 +536,16 @@ export function listCuts(db: DB): CutView[] {
     last_take: number | null;
     recorded: number;
     pinned: number;
+    pos: number | null;
+    removed_at: string | null;
+    blocked_at: string | null;
   }[];
   const pins = listPins(db);
   return cuts
     // A name whose records were all shown elsewhere has nothing left to show.
     .filter((c) => !(c.recorded > 0 && c.attempts === 0 && c.pinned === 0))
-    .map(({ recorded: _r, pinned: _p, ...c }) => c)
-    .sort((a, b) => naturalCompare(a.id, b.id))
+    .map(({ recorded: _r, pinned: _p, removed_at, blocked_at, ...c }) => ({ ...c, removed: removed_at != null, blocked: blocked_at != null }))
+    .sort(cutOrder)
     .map((c) => {
       const fixed: Record<string, FixedTake> = {};
       let latest: FixedTake | null = null;

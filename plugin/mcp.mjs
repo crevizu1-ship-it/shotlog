@@ -36846,6 +36846,11 @@ CREATE TABLE IF NOT EXISTS take_group_member (
 function migrate(db) {
   const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
   if (!cols("run_input").includes("group_id")) db.exec("ALTER TABLE run_input ADD COLUMN group_id INTEGER REFERENCES ref_group(id)");
+  if (!cols("cut").includes("pos")) {
+    db.exec("ALTER TABLE cut ADD COLUMN pos REAL");
+    db.exec("ALTER TABLE cut ADD COLUMN removed_at TEXT");
+  }
+  if (!cols("cut").includes("blocked_at")) db.exec("ALTER TABLE cut ADD COLUMN blocked_at TEXT");
   if (!cols("ref_group").includes("ax")) {
     db.exec("ALTER TABLE ref_group ADD COLUMN ax REAL");
     db.exec("ALTER TABLE ref_group ADD COLUMN ay REAL");
@@ -37599,6 +37604,82 @@ function listPins(db, opts = {}) {
 function naturalCompare(a, b) {
   return a.localeCompare(b, void 0, { numeric: true, sensitivity: "base" });
 }
+function cutOrder(a, b) {
+  if (a.pos != null && b.pos != null) return a.pos - b.pos || naturalCompare(a.id, b.id);
+  if (a.pos != null) return -1;
+  if (b.pos != null) return 1;
+  return naturalCompare(a.id, b.id);
+}
+var isVideoCut = (id) => /^cut_?\d+[a-z]*$/i.test(id);
+function videoOrder(db) {
+  const rows = db.prepare("SELECT id, pos FROM cut WHERE removed_at IS NULL").all().filter((c) => isVideoCut(c.id)).sort(cutOrder);
+  const set2 = db.prepare("UPDATE cut SET pos = ? WHERE id = ?");
+  rows.forEach((c, i) => set2.run((i + 1) * 10, c.id));
+  return rows.map((c) => c.id);
+}
+function insertCut(db, after, title) {
+  db.exec("BEGIN");
+  try {
+    const order = videoOrder(db);
+    const i = after == null ? -1 : order.indexOf(after);
+    if (after != null && i < 0) throw new ValidationError(`no cut ${after} in the video`);
+    const base = (after ?? order[0]?.replace(/\d+[a-z]*$/i, (d) => "0".repeat(d.replace(/[a-z]+$/i, "").length)) ?? "cut_000").replace(/[a-z]+$/i, "");
+    const taken = new Set(db.prepare("SELECT id FROM cut").all().map((c) => c.id.toLowerCase()));
+    let id = "";
+    for (let n = 0; !id || taken.has(id.toLowerCase()); n++) id = base + letters(n);
+    const prev = i < 0 ? 0 : (i + 1) * 10;
+    const next = i + 1 < order.length ? (i + 2) * 10 : prev + 20;
+    db.prepare("INSERT INTO cut (id, title, created_at, pos) VALUES (?, ?, ?, ?)").run(id, title ?? null, (/* @__PURE__ */ new Date()).toISOString(), (prev + next) / 2);
+    db.exec("COMMIT");
+    return id;
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+}
+function letters(n) {
+  let s = "";
+  n += 1;
+  while (n > 0) {
+    n -= 1;
+    s = String.fromCharCode(97 + n % 26) + s;
+    n = Math.floor(n / 26);
+  }
+  return s;
+}
+function moveCut(db, cut, after) {
+  if (cut === after) throw new ValidationError("a cut cannot go after itself");
+  db.exec("BEGIN");
+  try {
+    const order = videoOrder(db).filter((c) => c !== cut);
+    if (!db.prepare("SELECT 1 FROM cut WHERE id = ? AND removed_at IS NULL").get(cut)) throw new ValidationError(`no cut ${cut} in the video`);
+    const i = after == null ? -1 : order.indexOf(after);
+    if (after != null && i < 0) throw new ValidationError(`no cut ${after} in the video`);
+    order.splice(i + 1, 0, cut);
+    const set2 = db.prepare("UPDATE cut SET pos = ? WHERE id = ?");
+    order.forEach((c, j) => set2.run((j + 1) * 10, c));
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+}
+function blockCut(db, cut, blocked = true) {
+  const r = db.prepare("UPDATE cut SET blocked_at = ? WHERE id = ?").run(blocked ? (/* @__PURE__ */ new Date()).toISOString() : null, cut);
+  if (!Number(r.changes)) throw new ValidationError(`no cut ${cut}`);
+}
+function removeCut(db, cut, removed = true) {
+  if (removed) {
+    const used = db.prepare(
+      `SELECT (SELECT COUNT(*) FROM run r WHERE r.cut = :c OR EXISTS (SELECT 1 FROM run_assign ra WHERE ra.run_id = r.id AND ra.cut = :c))
+              + (SELECT COUNT(*) FROM pin WHERE cut = :c) + (SELECT COUNT(*) FROM conti WHERE cut = :c) AS n`
+    ).get({ c: cut });
+    if (!used.n && db.prepare("DELETE FROM cut WHERE id = ?").run(cut).changes) return;
+  }
+  const r = db.prepare("UPDATE cut SET removed_at = ? WHERE id = ?").run(removed ? (/* @__PURE__ */ new Date()).toISOString() : null, cut);
+  if (!Number(r.changes)) throw new ValidationError(`no cut ${cut}`);
+  if (!removed) videoOrder(db);
+}
 function takesFromRuns(db, cut, runs) {
   const pins = listPins(db);
   const assign = db.prepare("SELECT cut, reason, confidence FROM run_assign WHERE run_id = ?");
@@ -37683,7 +37764,7 @@ function takeNoOf(db, cut, assetId) {
 }
 function listCuts(db) {
   const cuts = db.prepare(
-    `SELECT c.id, c.title, c.created_at,
+    `SELECT c.id, c.title, c.created_at, c.pos, c.removed_at, c.blocked_at,
               (SELECT COUNT(*) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE ${EFF} = c.id) AS takes,
               (SELECT COUNT(*) FROM run r WHERE ${EFF} = c.id) AS attempts,
               (SELECT MAX(ro.take_no) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = c.id) AS last_take,
@@ -37692,7 +37773,7 @@ function listCuts(db) {
        FROM cut c`
   ).all();
   const pins = listPins(db);
-  return cuts.filter((c) => !(c.recorded > 0 && c.attempts === 0 && c.pinned === 0)).map(({ recorded: _r, pinned: _p, ...c }) => c).sort((a, b) => naturalCompare(a.id, b.id)).map((c) => {
+  return cuts.filter((c) => !(c.recorded > 0 && c.attempts === 0 && c.pinned === 0)).map(({ recorded: _r, pinned: _p, removed_at, blocked_at, ...c }) => ({ ...c, removed: removed_at != null, blocked: blocked_at != null })).sort(cutOrder).map((c) => {
     const fixed = {};
     let latest = null;
     for (const p of pins.filter((p2) => p2.cut === c.id)) {
@@ -38326,6 +38407,28 @@ server.registerTool(
     const { cfg, db } = project(p);
     await addMember(cfg, db, group, m);
     return getGroupView(db, group);
+  })
+);
+server.registerTool(
+  "edit_cut",
+  {
+    description: OPT_IN + "Change the video's list of cuts, only when the user asks. insert: a new empty cut after `after` (omit for before the first cut); it is named after the cut before it with a letter (cut_003 \u2192 cut_003a) so existing cut names and their records never change. move: put `cut` right after `after`. remove / restore: take a cut out of the video or put it back (its takes and files stay; it shows under \uD0C0\uC784\uB77C\uC778 \uBC16 \uAE30\uB85D). block / unblock: \uC77C\uB2E8 \uC548 \uC500 \u2014 the cut keeps its place, dimmed, and is left out of the video's length.",
+    inputSchema: {
+      project: projectArg,
+      action: external_exports.enum(["insert", "move", "remove", "restore", "block", "unblock"]),
+      cut: external_exports.string().optional().describe("The cut to change (not for insert)"),
+      after: external_exports.string().optional().describe("insert/move: the cut it comes after; omit to put it first"),
+      title: external_exports.string().optional().describe("insert: optional title")
+    }
+  },
+  wrap(async ({ project: p, action, cut, after, title }) => {
+    const { db } = project(p);
+    if (action === "insert") return { inserted: insertCut(db, after ?? null, title) };
+    if (!cut) throw new Error("cut is required");
+    if (action === "move") moveCut(db, cut, after ?? null);
+    else if (action === "remove" || action === "restore") removeCut(db, cut, action === "remove");
+    else blockCut(db, cut, action === "block");
+    return { ok: true, cut, action };
   })
 );
 server.registerTool(

@@ -103,11 +103,13 @@ export function App() {
   }, [data]);
 
   // Only the cuts of the video (cut_001 …) go on the main timeline; other records sit in a strip below it.
-  const mainCuts = useMemo(() => (data?.cuts ?? []).filter((c) => isMainCut(c.id)), [data?.cuts]);
-  const otherCuts = useMemo(() => (data?.cuts ?? []).filter((c) => !isMainCut(c.id)), [data?.cuts]);
+  const mainCuts = useMemo(() => (data?.cuts ?? []).filter((c) => isMainCut(c.id) && !c.removed), [data?.cuts]);
+  const otherCuts = useMemo(() => (data?.cuts ?? []).filter((c) => !isMainCut(c.id) || c.removed), [data?.cuts]);
   const takesTop = TAKES_Y + (otherCuts.length ? 44 : 0);
   const layout = useMemo(() => layoutClips(mainCuts, mode, pps), [mainCuts, mode, pps]);
-  const { total, estimated } = totalSeconds(layout);
+  const { estimated } = totalSeconds(layout);
+  // Length of the video: cuts marked "안 씀" don't count.
+  const total = layout.filter((l) => !l.cut.blocked).reduce((s, l) => s + l.dur, 0);
   const takeCount = mainCuts.reduce((s, c) => s + c.takes, 0);
 
   // Bundles without a saved spot are laid out in a row above the timeline.
@@ -246,7 +248,7 @@ export function App() {
         {page === "conti" && (
           <ContiTable
             layout={layout}
-            top={CLIP_TOTAL_H + 24}
+            top={CLIP_TOTAL_H + (otherCuts.some((c) => c.removed) ? 60 : 24)}
             view={view}
             highlight={hlCut}
             onPick={(c) => pickCut(c, "clip")}
@@ -266,6 +268,18 @@ export function App() {
             )}
           />
         )}
+        {page === "conti" && otherCuts.some((c) => c.removed) && (
+          <div className="other-strip" style={{ top: CLIP_TOTAL_H + 14, left: 0 }} role="group" aria-label="뺀 컷">
+            <span className="dim">뺀 컷:</span>
+            {otherCuts
+              .filter((c) => c.removed)
+              .map((c) => (
+                <button type="button" key={c.id} className="chip restore" onClick={() => void api.cutAction(c.id, "restore").then(load)} title="영상에 다시 넣기 (원래 자리로)">
+                  ↩ {c.id} 되살리기
+                </button>
+              ))}
+          </div>
+        )}
         {page === "timeline" && otherCuts.length > 0 && (
           <div className="other-strip" style={{ top: CLIP_TOTAL_H + 14, left: 0 }} role="group" aria-label="메인 타임라인 밖 기록">
             <span className="dim">타임라인 밖 기록 (연결본·테스트 등):</span>
@@ -277,9 +291,16 @@ export function App() {
                 aria-pressed={expanded.includes(c.id)}
                 onClick={() => toggleCut(c.id)}
               >
-                {c.id} ({c.takes})
+                {c.id} ({c.takes}){c.removed ? " · 뺀 컷" : ""}
               </button>
             ))}
+            {otherCuts
+              .filter((c) => c.removed)
+              .map((c) => (
+                <button type="button" key={`r-${c.id}`} className="chip restore" onClick={() => void api.cutAction(c.id, "restore").then(load)} title="영상에 다시 넣기 (원래 자리로)">
+                  ↩ {c.id} 되살리기
+                </button>
+              ))}
           </div>
         )}
         {page === "timeline" && panels.length > 0 && (
@@ -316,5 +337,5 @@ export function App() {
 
 /** A cut of the finished video: cut_001, cut01, cut1 … (not join_*, t01_* or misc). */
 function isMainCut(id: string): boolean {
-  return /^cut_?\d+$/i.test(id);
+  return /^cut_?\d+[a-z]*$/i.test(id);
 }

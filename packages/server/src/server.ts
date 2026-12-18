@@ -30,6 +30,10 @@ import {
   setConti,
   setFixed,
   setNote,
+  insertCut,
+  moveCut,
+  removeCut,
+  blockCut,
   ValidationError,
 } from "./query.js";
 
@@ -245,6 +249,26 @@ export function createServer(hub: Hub) {
 
     if (a === "cuts") {
       if (method === "GET" && !b) return json(res, 200, listCuts(db));
+      if (method === "POST" && b === "insert") {
+        const body = await readBody(req);
+        try {
+          const id = insertCut(db, body.after == null ? null : String(body.after), body.title == null ? null : String(body.title));
+          return json(res, 201, { id });
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+      }
+      if (method === "POST" && b && ["remove", "restore", "block", "unblock", "move"].includes(c ?? "")) {
+        const body = c === "move" ? await readBody(req) : {};
+        try {
+          if (c === "remove" || c === "restore") removeCut(db, b, c === "remove");
+          else if (c === "block" || c === "unblock") blockCut(db, b, c === "block");
+          else moveCut(db, b, body.after == null ? null : String(body.after));
+          return json(res, 200, { ok: true });
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+      }
       if ((method === "PUT" || method === "PATCH") && c === "conti") {
         const body = await readBody(req);
         const field = (k: string) => (body[k] === undefined ? undefined : body[k] == null ? null : String(body[k]));

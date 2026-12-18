@@ -19,6 +19,10 @@ import {
   listCuts,
   listTakes,
   setConti,
+  insertCut,
+  moveCut,
+  removeCut,
+  blockCut,
   setFixed,
   updateTakeGroup,
   ValidationError,
@@ -179,6 +183,7 @@ test("MCP server over stdio: log_run, list_takes, add_note, set_fixed", async ()
       "add_note",
       "check_inputs",
       "create_group",
+      "edit_cut",
       "get_take",
       "link_sources",
       "list_cuts",
@@ -256,4 +261,34 @@ test("storyboard text per cut, and the fixed take's picture and prompt for it", 
   setConti(db, "cut01", { dialogue: "", note: "" });
   assert.equal(listCuts(db).find((x) => x.id === "cut01")!.conti, null);
   assert.throws(() => setConti(db, " ", { note: "x" }), ValidationError);
+});
+
+test("insert, move, take out and block cuts without renaming any", () => {
+  const order = () => listCuts(db).filter((c) => !c.removed).map((c) => c.id);
+  const before = order();
+  const a = insertCut(db, "cut01");
+  assert.equal(a, "cut01a");
+  assert.equal(insertCut(db, "cut01"), "cut01b");
+  const first = insertCut(db, null);
+  assert.equal(first, "cut00a");
+  let o = order();
+  assert.deepEqual(o.slice(0, 4), ["cut00a", "cut01", "cut01b", "cut01a"]);
+  moveCut(db, "cut01a", "cut01");
+  assert.deepEqual(order().slice(1, 4), ["cut01", "cut01a", "cut01b"]);
+  // A cut with takes taken out keeps them, and comes back to its place.
+  const takes = listTakes(db, "cut02").length;
+  removeCut(db, "cut02");
+  assert.ok(!order().includes("cut02"));
+  assert.ok(listCuts(db).find((c) => c.id === "cut02")!.removed);
+  assert.equal(listTakes(db, "cut02").length, takes);
+  removeCut(db, "cut02", false);
+  o = order();
+  assert.ok(o.indexOf("cut02") > o.indexOf("cut01b"));
+  blockCut(db, "cut01");
+  assert.ok(listCuts(db).find((c) => c.id === "cut01")!.blocked);
+  blockCut(db, "cut01", false);
+  assert.throws(() => insertCut(db, "nope"), ValidationError);
+  for (const c of ["cut00a", "cut01a", "cut01b"]) removeCut(db, c);
+  assert.ok(!listCuts(db).some((c) => c.id === "cut01a"), "an empty inserted cut is simply dropped");
+  assert.deepEqual(order(), before);
 });

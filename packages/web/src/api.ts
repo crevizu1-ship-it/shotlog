@@ -104,6 +104,9 @@ export interface Cut {
   fixed: Record<string, FixedTake>;
   fixedTake: FixedTake | null;
   conti: Conti | null;
+  pos: number | null;
+  removed: boolean;
+  blocked: boolean;
   duration_sec: number | null;
   duration_source: string | null;
   prev_duration_sec: number | null;
@@ -189,6 +192,9 @@ export const api = {
   project: () => req<{ project: string; key?: string; name?: string }>("GET", "/api/project"),
   projects: () => req<{ default: string; projects: ProjectEntry[] }>("GET", "/api/projects"),
   cuts: () => req<Cut[]>("GET", "/api/cuts"),
+  insertCut: (after: string | null) => req<{ id: string }>("POST", "/api/cuts/insert", { after }),
+  cutAction: (cut: string, action: "remove" | "restore" | "block" | "unblock" | "move", after?: string | null) =>
+    req<{ ok: true }>("POST", `/api/cuts/${encodeURIComponent(cut)}/${action}`, action === "move" ? { after: after ?? null } : {}),
   setConti: (cut: string, patch: { dialogue?: string; note?: string }) =>
     req<Conti>("PUT", `/api/cuts/${encodeURIComponent(cut)}/conti`, patch),
   takes: (cut: string) => req<Take[]>("GET", `/api/cuts/${encodeURIComponent(cut)}/takes`),

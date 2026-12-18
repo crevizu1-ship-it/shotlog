@@ -85,6 +85,32 @@ function TextCell({ value, placeholder, onSave }: { value: string | null; placeh
   );
 }
 
+/** The border between rows (over the cut and image columns only): hover shows (+); a click inserts a cut there. */
+function InsertLine({ after, onChanged }: { after: string | null; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      type="button"
+      className="conti-insert"
+      data-no-pan
+      disabled={busy}
+      title={after ? `${cutLabel(after)} 다음에 컷 넣기` : "맨 앞에 컷 넣기"}
+      aria-label={after ? `${cutLabel(after)} 다음에 컷 넣기` : "맨 앞에 컷 넣기"}
+      onClick={async () => {
+        setBusy(true);
+        try {
+          await api.insertCut(after);
+          onChanged();
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <span className="plus">+</span>
+    </button>
+  );
+}
+
 /** Prompt of the fixed take: two lines, ▸ shows all of it. */
 function PromptCell({ cut }: { cut: Cut }) {
   const [open, setOpen] = useState(false);
@@ -126,6 +152,13 @@ export function ContiTable({
   history: (cut: string) => ReactNode;
 }) {
   const body = useRef<HTMLDivElement>(null);
+  // Times on the finished video: cuts marked "안 씀" take no time.
+  const startOf = new Map<string, number>();
+  let t = 0;
+  for (const l of layout) {
+    startOf.set(l.cut.id, t);
+    if (!l.cut.blocked) t += l.dur;
+  }
   // Where the top of the screen is, in canvas units, relative to the table.
   const below = -view.y / view.k - top;
   const maxShift = Math.max(0, (body.current?.offsetHeight ?? 0) - 40);
@@ -142,21 +175,58 @@ export function ContiTable({
         <div role="columnheader" aria-label="히스토리" />
       </div>
       </div>
+      <InsertLine after={null} onChanged={onChanged} />
       {layout.map(({ cut, dur, estimated }) => {
         const f = clipFixed(cut);
+        const start = startOf.get(cut.id) ?? 0;
         return (
-          <div key={cut.id} className="conti-line">
+          <div key={cut.id} className={`conti-line${cut.blocked ? " blocked" : ""}`}>
           <div id={`conti-${cut.id}`} className={`conti-row${highlight === cut.id ? " hl" : ""}`} role="row" style={{ width: CONTI_W }}>
             <button type="button" className="conti-cut" onClick={() => onPick(cut.id)} data-no-pan title="타임라인에서 보기">
               <strong>{cutLabel(cut.id)}</strong>
-              <span className="dim">
-                {clock(cut.start_sec)}–{clock(cut.start_sec + dur)}
-              </span>
+              {cut.blocked ? (
+                <span className="conti-blocked-tag">안 씀</span>
+              ) : (
+                <span className="dim">
+                  {clock(start)}–{clock(start + dur)}
+                </span>
+              )}
               <span>{estimated ? `~${secs(dur)}` : secs(dur)}</span>
               {f?.take_no != null && <span className="dim">픽스 테이크 {f.take_no}</span>}
             </button>
+            <button
+              type="button"
+              className="conti-remove"
+              data-no-pan
+              title="영상에서 빼기 (지우지 않음)"
+              aria-label={`${cutLabel(cut.id)} 영상에서 빼기`}
+              onClick={async () => {
+                const msg = cut.takes
+                  ? `${cutLabel(cut.id)}을(를) 영상에서 뺄까요?\n테이크와 파일은 지우지 않아요. '뺀 컷'에 남고 언제든 되살릴 수 있어요.`
+                  : `비어 있는 ${cutLabel(cut.id)}을(를) 없앨까요?`;
+                if (!confirm(msg)) return;
+                await api.cutAction(cut.id, "remove");
+                onChanged();
+              }}
+            >
+              ×
+            </button>
             <div className="conti-picture" role="cell" onClick={() => onPick(cut.id)}>
               <Picture cut={cut} />
+              <button
+                type="button"
+                className={`conti-block${cut.blocked ? " on" : ""}`}
+                data-no-pan
+                aria-pressed={cut.blocked}
+                title={cut.blocked ? "다시 쓰기" : "일단 안 씀 (지우지 않음)"}
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  await api.cutAction(cut.id, cut.blocked ? "unblock" : "block");
+                  onChanged();
+                }}
+              >
+                ⊘
+              </button>
             </div>
             <div role="cell">
               <TextCell
@@ -197,6 +267,7 @@ export function ContiTable({
             </div>
           </div>
           {open.includes(cut.id) && <div className="conti-history">{history(cut.id)}</div>}
+          <InsertLine after={cut.id} onChanged={onChanged} />
           </div>
         );
       })}

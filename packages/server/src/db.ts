@@ -175,6 +175,13 @@ CREATE TABLE IF NOT EXISTS take_group_member (
 function migrate(db: DatabaseSync) {
   const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
   if (!cols("run_input").includes("group_id")) db.exec("ALTER TABLE run_input ADD COLUMN group_id INTEGER REFERENCES ref_group(id)");
+  if (!cols("cut").includes("pos")) {
+    // Order of the video's cuts once someone inserts or moves one (null = by name), and cuts taken out.
+    db.exec("ALTER TABLE cut ADD COLUMN pos REAL");
+    db.exec("ALTER TABLE cut ADD COLUMN removed_at TEXT");
+  }
+  // "일단 안 씀": the cut keeps its place but is left out of the video for now.
+  if (!cols("cut").includes("blocked_at")) db.exec("ALTER TABLE cut ADD COLUMN blocked_at TEXT");
   if (!cols("ref_group").includes("ax")) {
     // Where the user dragged the bundle's box among the assets on the canvas (null = automatic place).
     db.exec("ALTER TABLE ref_group ADD COLUMN ax REAL");
