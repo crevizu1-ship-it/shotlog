@@ -22,6 +22,10 @@ export function CutClip({ item, mode, pxPerSec, expanded, onToggle, highlight, o
   const { cut } = item;
   const fixed = cut.cover; // the decided take, else the newest
   const thumb = fixed ? `${BASE}/api/thumbs/${fixed.asset_id}` : null;
+  // Always the whole picture: once when the clip is wide or equal, repeated like a film strip by length.
+  const ratio = fixed?.width && fixed.height ? fixed.width / fixed.height : 16 / 9;
+  const tile = Math.round(CLIP.boxH * ratio);
+  const strip = mode === "time" && tile * 2 <= item.w;
   const label = cutLabel(cut.id);
   const prev = mode === "time" && cut.prev_duration_sec != null ? cut.prev_duration_sec : null;
   return (
@@ -38,10 +42,10 @@ export function CutClip({ item, mode, pxPerSec, expanded, onToggle, highlight, o
       <div className={`clip-box${expanded ? " open" : ""}`} style={{ height: CLIP.boxH }}>
         {thumb ? (
           <div
-            className={`clip-media${mode === "time" ? " strip" : ""}${fixed?.fixed ? "" : " unfixed"}`}
+            className={`clip-media${strip ? " strip" : ""}${fixed?.fixed ? "" : " unfixed"}`}
             style={{
               backgroundImage: `url(${thumb})`,
-              backgroundSize: mode === "time" ? `${Math.max(40, (CLIP.boxH * 16) / 9)}px 100%` : "cover",
+              backgroundSize: strip ? `${tile}px 100%` : "contain",
             }}
             role="img"
             aria-label={`${label} ${fixed?.fixed ? "픽스" : "최신"} 테이크 ${fixed?.take_no ?? ""}`}

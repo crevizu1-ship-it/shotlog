@@ -3,7 +3,7 @@ import { api, type Take } from "../api";
 import { providerName, shortTime } from "../util";
 import { NotesCell } from "./NotesCell";
 import { PromptView } from "./PromptView";
-import { RefNode, Thumb } from "./RefNode";
+import { fitBox, RefNode, Thumb } from "./RefNode";
 
 interface Props {
   take: Take;
@@ -36,6 +36,7 @@ export function TakeRow({ take, checked, onPick, onChanged, onJumpGroup, showOri
   const singles = take.inputs.filter((i) => i.group_id == null);
   const toggleGroup = (id: number) => setOpenGroups((g) => (g.includes(id) ? g.filter((x) => x !== id) : [...g, id]));
   const [day, hm] = shortTime(take.started_at ?? take.created_at).split(" ");
+  const pic = fitBox(a.thumbUrl ? a : {}, 208, a.thumbUrl ? 150 : 117);
   const isVideo = a.kind === "video";
   const meta = [
     take.cost != null ? `${take.cost}${take.cost_unit === "credits" ? "cr" : ` ${take.cost_unit ?? ""}`}` : null,
@@ -72,8 +73,8 @@ export function TakeRow({ take, checked, onPick, onChanged, onJumpGroup, showOri
           aria-label={`테이크 ${take.take_no} 선택 (Shift 범위, Ctrl 추가)`}
         />
       </label>
-      <div className="take-thumb">
-        <Thumb asset={a} w={208} h={117} title={a.path ?? undefined} />
+      <div className="take-thumb" style={{ width: pic.w, height: pic.h }}>
+        <Thumb asset={a} w={pic.w} h={pic.h} title={a.path ?? undefined} />
         {a.kind === "video" && (
           <div className="scrub" aria-label="영상 마커">
             {markers.map((m) => (
@@ -124,7 +125,7 @@ export function TakeRow({ take, checked, onPick, onChanged, onJumpGroup, showOri
             const tip = `${i.mention ? "@" + i.mention + " · " : ""}${ROLE[i.role] ?? i.role} · depth ${i.depth}`;
             const inner = (
               <>
-                <Thumb asset={i} w={44} h={26} />
+                <Thumb asset={i} w={64} h={38} />
                 {i.depth >= 1 && <span className="depth-mini warn">d{i.depth}</span>}
                 {src?.take_no != null && (
                   <span className="ref-src">

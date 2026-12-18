@@ -44,9 +44,18 @@ export function RefNode({ group, members, open, onToggle, onJump }: {
   );
 }
 
-export function Thumb({ asset, w, h, title }: { asset: { thumbUrl: string | null; path: string | null; media_id?: string | null }; w: number; h: number; title?: string }) {
+/** Size of a whole picture inside a w x h space (the full space when its own size is unknown). */
+export function fitBox(a: { width?: number | null; height?: number | null }, w: number, h: number) {
+  if (!a.width || !a.height) return { w, h };
+  const k = Math.min(w / a.width, h / a.height);
+  return { w: Math.max(1, Math.round(a.width * k)), h: Math.max(1, Math.round(a.height * k)) };
+}
+
+/** The whole picture, never cropped, as large as fits in w x h. */
+export function Thumb({ asset, w, h, title }: { asset: { thumbUrl: string | null; path: string | null; media_id?: string | null; width?: number | null; height?: number | null }; w: number; h: number; title?: string }) {
+  const box = fitBox(asset, w, h);
   return asset.thumbUrl ? (
-    <img className="thumb" src={asset.thumbUrl} alt={title ?? asset.path ?? ""} title={title ?? asset.path ?? ""} style={{ width: w, height: h }} draggable={false} />
+    <img className="thumb" src={asset.thumbUrl} alt={title ?? asset.path ?? ""} title={title ?? asset.path ?? ""} style={{ width: box.w, height: box.h }} draggable={false} />
   ) : (
     <span className="thumb none" style={{ width: w, height: h }} title={title ?? asset.media_id ?? asset.path ?? ""}>
       {asset.media_id ? "원격" : "?"}
