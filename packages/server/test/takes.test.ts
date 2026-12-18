@@ -18,6 +18,7 @@ import {
   getTake,
   listCuts,
   listTakes,
+  setConti,
   setFixed,
   updateTakeGroup,
   ValidationError,
@@ -188,6 +189,7 @@ test("MCP server over stdio: log_run, list_takes, add_note, set_fixed", async ()
       "open_viewer",
       "register_project",
       "remove_group_member",
+      "set_conti",
       "set_fixed",
       "show_in_cut",
       "take_group",
@@ -241,4 +243,17 @@ test("MCP server over stdio: log_run, list_takes, add_note, set_fixed", async ()
   } finally {
     await client.close();
   }
+});
+
+test("storyboard text per cut, and the fixed take's picture and prompt for it", () => {
+  setConti(db, "cut01", { dialogue: "미나: 안녕?", note: "밤" });
+  setConti(db, "cut01", { note: "밤, 비" }); // dialogue kept
+  const c = listCuts(db).find((x) => x.id === "cut01")!;
+  assert.deepEqual([c.conti?.dialogue, c.conti?.note], ["미나: 안녕?", "밤, 비"]);
+  setFixed(db, "cut01", 1);
+  const f = listCuts(db).find((x) => x.id === "cut01")!.fixedTake!;
+  assert.ok(f.kind && f.prompt, "fixed take carries its kind and prompt");
+  setConti(db, "cut01", { dialogue: "", note: "" });
+  assert.equal(listCuts(db).find((x) => x.id === "cut01")!.conti, null);
+  assert.throws(() => setConti(db, " ", { note: "x" }), ValidationError);
 });

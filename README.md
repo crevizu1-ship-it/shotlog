@@ -186,6 +186,7 @@ npm run dev:web                            # Vite 개발 서버 (/api 는 7420�
 | `list_groups` / `create_group` / `update_group` | 레퍼런스 묶음 목록·만들기·수정(이름, 종류, 박스 위치) |
 | `add_group_member` / `remove_group_member` | 묶음에 파일 넣기·빼기 |
 | `link_sources(file, sources, action?)` | 파일(예: 캐릭터 시트)을 어떤 파일들로 만들었는지 기록·삭제. 화면에서 그 파일 왼쪽에 재료로 보임 |
+| `set_conti(cut, dialogue?, note?)` | 콘티 표의 대사·설명과 비고 쓰기 |
 | `check_inputs(paths)` | 생성 전에 입력 파일의 depth 확인, 재투입 경고 |
 
 웹 뷰어(`packages/web`)는 지금은 API 확인용 임시 목록입니다. 타임라인·콘티북 캔버스 UI는 설계 확정 후 구현합니다.

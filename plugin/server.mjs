@@ -162,6 +162,12 @@ CREATE TABLE IF NOT EXISTS annotation (
 CREATE INDEX IF NOT EXISTS annotation_asset ON annotation(asset_id, created_at);
 
 -- Which cut a run is shown in when that differs from run.cut (run.cut itself is never changed).
+CREATE TABLE IF NOT EXISTS conti (
+  cut        TEXT PRIMARY KEY,
+  dialogue   TEXT,
+  note       TEXT,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS asset_source (
   asset_id  INTEGER NOT NULL REFERENCES asset(id),
   source_id INTEGER NOT NULL REFERENCES asset(id),
@@ -1187,6 +1193,27 @@ function getTake(db, cut, takeNo) {
   const run2 = getRun(db, row.run_id);
   return takesFromRuns(db, cut, [run2]).find((t) => t.take_no === takeNo) ?? null;
 }
+function fixedRun(db, assetId) {
+  const r = db.prepare(`SELECT r.prompt, r.note FROM run_output o JOIN run r ON r.id = o.run_id WHERE o.asset_id = ? ORDER BY (r.prompt IS NULL OR r.prompt = ''), o.run_id LIMIT 1`).get(assetId);
+  return { prompt: r?.prompt ?? null, run_note: r?.note ?? null };
+}
+function getConti(db, cut) {
+  return db.prepare("SELECT dialogue, note, updated_at FROM conti WHERE cut = ?").get(cut) ?? null;
+}
+function setConti(db, cut, patch) {
+  const id = String(cut ?? "").trim();
+  if (!id) throw new ValidationError("cut is required");
+  const cur = getConti(db, id);
+  const pick = (v, old) => v === void 0 ? old ?? null : v?.trim() ? v : null;
+  const dialogue = pick(patch.dialogue, cur?.dialogue);
+  const note = pick(patch.note, cur?.note);
+  if (dialogue == null && note == null) db.prepare("DELETE FROM conti WHERE cut = ?").run(id);
+  else
+    db.prepare(
+      "INSERT INTO conti (cut, dialogue, note, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (cut) DO UPDATE SET dialogue = excluded.dialogue, note = excluded.note, updated_at = excluded.updated_at"
+    ).run(id, dialogue, note, (/* @__PURE__ */ new Date()).toISOString());
+  return getConti(db, id);
+}
 function takeNoOf(db, cut, assetId) {
   const r = db.prepare(
     "SELECT MIN(ro.take_no) AS n FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = ? AND ro.asset_id = ?"
@@ -1208,11 +1235,22 @@ function listCuts(db) {
     const fixed = {};
     let latest = null;
     for (const p of pins.filter((p2) => p2.cut === c.id)) {
-      const f = { stage: p.stage, take_no: takeNoOf(db, c.id, p.asset_id), asset_id: p.asset_id, pinned_at: p.pinned_at, reason: p.reason };
+      const a = getAsset2(db, p.asset_id);
+      const f = {
+        stage: p.stage,
+        take_no: takeNoOf(db, c.id, p.asset_id),
+        asset_id: p.asset_id,
+        pinned_at: p.pinned_at,
+        reason: p.reason,
+        kind: a?.kind ?? null,
+        width: a?.width ?? null,
+        height: a?.height ?? null,
+        ...fixedRun(db, p.asset_id)
+      };
       fixed[p.stage] = f;
       if (!latest || f.pinned_at > latest.pinned_at) latest = f;
     }
-    return { ...c, fixed, fixedTake: latest, ...cutDuration(db, c.id, fixed.video?.asset_id ?? null) };
+    return { ...c, fixed, fixedTake: latest, conti: getConti(db, c.id), ...cutDuration(db, c.id, fixed.video?.asset_id ?? null) };
   }).map((c, i, all) => {
     const start_sec = all.slice(0, i).reduce((s, x) => s + (x.duration_sec ?? 0), 0);
     return { ...c, start_sec: Math.round(start_sec * 1e3) / 1e3 };
@@ -1568,6 +1606,15 @@ function createServer(hub2) {
     }
     if (a === "cuts") {
       if (method === "GET" && !b) return json2(res, 200, listCuts(db));
+      if ((method === "PUT" || method === "PATCH") && c === "conti") {
+        const body = await readBody(req);
+        const field = (k) => body[k] === void 0 ? void 0 : body[k] == null ? null : String(body[k]);
+        try {
+          return json2(res, 200, setConti(db, b, { dialogue: field("dialogue"), note: field("note") }) ?? {});
+        } catch (e) {
+          throw new HttpError(400, e.message);
+        }
+      }
       if (method === "GET" && c === "takes" && !parts[4]) return json2(res, 200, listTakes(db, b));
       if (method === "GET" && c === "takes") {
         const t = getTake(db, b, intParam(parts[4], "take number"));

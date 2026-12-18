@@ -27,6 +27,7 @@ import {
   listGroups,
   listTakeGroups,
   listTakes,
+  setConti,
   setFixed,
   setTakeGroup,
   updateTakeGroup,
@@ -368,6 +369,26 @@ server.registerTool(
     const { cfg, db } = project(p);
     await addMember(cfg, db, group, m);
     return getGroupView(db, group);
+  }),
+);
+
+server.registerTool(
+  "set_conti",
+  {
+    description:
+      OPT_IN +
+      "Write a cut's storyboard (콘티북) text, shown in the viewer's 콘티북 table under the timeline: dialogue = 대사 혹은 설명 (lines, or what happens), " +
+      "note = 비고 (remarks). Use the user's own words. A field you leave out keeps its text; an empty string clears it.",
+    inputSchema: {
+      project: projectArg,
+      cut: z.string().describe("Cut id, e.g. cut_003"),
+      dialogue: z.string().optional(),
+      note: z.string().optional(),
+    },
+  },
+  wrap(async ({ project: p, cut, dialogue, note }) => {
+    const { db } = project(p);
+    return { cut, conti: setConti(db, cut, { dialogue, note }) };
   }),
 );
 

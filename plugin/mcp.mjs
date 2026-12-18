@@ -36802,6 +36802,12 @@ CREATE TABLE IF NOT EXISTS annotation (
 CREATE INDEX IF NOT EXISTS annotation_asset ON annotation(asset_id, created_at);
 
 -- Which cut a run is shown in when that differs from run.cut (run.cut itself is never changed).
+CREATE TABLE IF NOT EXISTS conti (
+  cut        TEXT PRIMARY KEY,
+  dialogue   TEXT,
+  note       TEXT,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS asset_source (
   asset_id  INTEGER NOT NULL REFERENCES asset(id),
   source_id INTEGER NOT NULL REFERENCES asset(id),
@@ -37648,6 +37654,27 @@ function getTake(db, cut, takeNo) {
   const run2 = getRun(db, row.run_id);
   return takesFromRuns(db, cut, [run2]).find((t) => t.take_no === takeNo) ?? null;
 }
+function fixedRun(db, assetId) {
+  const r = db.prepare(`SELECT r.prompt, r.note FROM run_output o JOIN run r ON r.id = o.run_id WHERE o.asset_id = ? ORDER BY (r.prompt IS NULL OR r.prompt = ''), o.run_id LIMIT 1`).get(assetId);
+  return { prompt: r?.prompt ?? null, run_note: r?.note ?? null };
+}
+function getConti(db, cut) {
+  return db.prepare("SELECT dialogue, note, updated_at FROM conti WHERE cut = ?").get(cut) ?? null;
+}
+function setConti(db, cut, patch) {
+  const id = String(cut ?? "").trim();
+  if (!id) throw new ValidationError("cut is required");
+  const cur = getConti(db, id);
+  const pick2 = (v, old) => v === void 0 ? old ?? null : v?.trim() ? v : null;
+  const dialogue = pick2(patch.dialogue, cur?.dialogue);
+  const note = pick2(patch.note, cur?.note);
+  if (dialogue == null && note == null) db.prepare("DELETE FROM conti WHERE cut = ?").run(id);
+  else
+    db.prepare(
+      "INSERT INTO conti (cut, dialogue, note, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (cut) DO UPDATE SET dialogue = excluded.dialogue, note = excluded.note, updated_at = excluded.updated_at"
+    ).run(id, dialogue, note, (/* @__PURE__ */ new Date()).toISOString());
+  return getConti(db, id);
+}
 function takeNoOf(db, cut, assetId) {
   const r = db.prepare(
     "SELECT MIN(ro.take_no) AS n FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE r.cut = ? AND ro.asset_id = ?"
@@ -37669,11 +37696,22 @@ function listCuts(db) {
     const fixed = {};
     let latest = null;
     for (const p of pins.filter((p2) => p2.cut === c.id)) {
-      const f = { stage: p.stage, take_no: takeNoOf(db, c.id, p.asset_id), asset_id: p.asset_id, pinned_at: p.pinned_at, reason: p.reason };
+      const a = getAsset2(db, p.asset_id);
+      const f = {
+        stage: p.stage,
+        take_no: takeNoOf(db, c.id, p.asset_id),
+        asset_id: p.asset_id,
+        pinned_at: p.pinned_at,
+        reason: p.reason,
+        kind: a?.kind ?? null,
+        width: a?.width ?? null,
+        height: a?.height ?? null,
+        ...fixedRun(db, p.asset_id)
+      };
       fixed[p.stage] = f;
       if (!latest || f.pinned_at > latest.pinned_at) latest = f;
     }
-    return { ...c, fixed, fixedTake: latest, ...cutDuration(db, c.id, fixed.video?.asset_id ?? null) };
+    return { ...c, fixed, fixedTake: latest, conti: getConti(db, c.id), ...cutDuration(db, c.id, fixed.video?.asset_id ?? null) };
   }).map((c, i, all) => {
     const start_sec = all.slice(0, i).reduce((s, x) => s + (x.duration_sec ?? 0), 0);
     return { ...c, start_sec: Math.round(start_sec * 1e3) / 1e3 };
@@ -38288,6 +38326,22 @@ server.registerTool(
     const { cfg, db } = project(p);
     await addMember(cfg, db, group, m);
     return getGroupView(db, group);
+  })
+);
+server.registerTool(
+  "set_conti",
+  {
+    description: OPT_IN + "Write a cut's storyboard (\uCF58\uD2F0\uBD81) text, shown in the viewer's \uCF58\uD2F0\uBD81 table under the timeline: dialogue = \uB300\uC0AC \uD639\uC740 \uC124\uBA85 (lines, or what happens), note = \uBE44\uACE0 (remarks). Use the user's own words. A field you leave out keeps its text; an empty string clears it.",
+    inputSchema: {
+      project: projectArg,
+      cut: external_exports.string().describe("Cut id, e.g. cut_003"),
+      dialogue: external_exports.string().optional(),
+      note: external_exports.string().optional()
+    }
+  },
+  wrap(async ({ project: p, cut, dialogue, note }) => {
+    const { db } = project(p);
+    return { cut, conti: setConti(db, cut, { dialogue, note }) };
   })
 );
 var fileRef = external_exports.object({ path: external_exports.string().optional(), asset_id: external_exports.number().int().positive().optional() });

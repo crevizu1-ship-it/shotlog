@@ -9,20 +9,29 @@ interface Props {
   pxPerSec: number;
   expanded: boolean;
   onToggle: () => void;
+  /** 콘티 view: lit with its storyboard row; a click shows that row. */
+  highlight?: boolean;
+  onPick?: () => void;
 }
 
 /**
  * One cut on the main timeline. Everything here is a fixed take, so no fix
  * marker; a cut without one shows an empty "픽스 없음" placeholder.
  */
-export function CutClip({ item, mode, pxPerSec, expanded, onToggle }: Props) {
+export function CutClip({ item, mode, pxPerSec, expanded, onToggle, highlight, onPick }: Props) {
   const { cut } = item;
   const fixed = clipFixed(cut);
   const thumb = fixed ? `${BASE}/api/thumbs/${fixed.asset_id}` : null;
   const label = cutLabel(cut.id);
   const prev = mode === "time" && cut.prev_duration_sec != null ? cut.prev_duration_sec : null;
   return (
-    <div className={`clip ${mode}`} style={{ left: item.x, width: item.w }} data-cut={cut.id}>
+    <div
+      id={`clip-${cut.id}`}
+      className={`clip ${mode}${highlight ? " hl" : ""}${onPick ? " pickable" : ""}`}
+      style={{ left: item.x, width: item.w }}
+      data-cut={cut.id}
+      onClick={onPick ? (e) => !(e.target as HTMLElement).closest("button") && onPick() : undefined}
+    >
       <div className="clip-label" style={{ height: CLIP.labelH }} title={`${label} · 테이크 ${cut.takes}개`}>
         <strong>{label}</strong> <span className="count">({cut.takes})</span>
       </div>

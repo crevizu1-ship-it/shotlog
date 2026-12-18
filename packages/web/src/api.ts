@@ -81,6 +81,17 @@ export interface FixedTake {
   asset_id: number;
   pinned_at: string;
   reason: string | null;
+  kind: string | null;
+  width: number | null;
+  height: number | null;
+  prompt: string | null;
+  run_note: string | null;
+}
+
+export interface Conti {
+  dialogue: string | null;
+  note: string | null;
+  updated_at: string;
 }
 
 export interface Cut {
@@ -92,6 +103,7 @@ export interface Cut {
   last_take: number | null;
   fixed: Record<string, FixedTake>;
   fixedTake: FixedTake | null;
+  conti: Conti | null;
   duration_sec: number | null;
   duration_source: string | null;
   prev_duration_sec: number | null;
@@ -177,6 +189,8 @@ export const api = {
   project: () => req<{ project: string; key?: string; name?: string }>("GET", "/api/project"),
   projects: () => req<{ default: string; projects: ProjectEntry[] }>("GET", "/api/projects"),
   cuts: () => req<Cut[]>("GET", "/api/cuts"),
+  setConti: (cut: string, patch: { dialogue?: string; note?: string }) =>
+    req<Conti>("PUT", `/api/cuts/${encodeURIComponent(cut)}/conti`, patch),
   takes: (cut: string) => req<Take[]>("GET", `/api/cuts/${encodeURIComponent(cut)}/takes`),
   runs: () => req<RunLite[]>("GET", "/api/runs"),
   groups: () => req<Group[]>("GET", "/api/groups"),

@@ -27,6 +27,7 @@ import {
   createTakeGroup,
   setTakeGroup,
   deleteTakeGroup,
+  setConti,
   setFixed,
   setNote,
   ValidationError,
@@ -244,6 +245,15 @@ export function createServer(hub: Hub) {
 
     if (a === "cuts") {
       if (method === "GET" && !b) return json(res, 200, listCuts(db));
+      if ((method === "PUT" || method === "PATCH") && c === "conti") {
+        const body = await readBody(req);
+        const field = (k: string) => (body[k] === undefined ? undefined : body[k] == null ? null : String(body[k]));
+        try {
+          return json(res, 200, setConti(db, b, { dialogue: field("dialogue"), note: field("note") }) ?? {});
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+      }
       if (method === "GET" && c === "takes" && !parts[4]) return json(res, 200, listTakes(db, b));
       if (method === "GET" && c === "takes") {
         const t = getTake(db, b, intParam(parts[4], "take number"));

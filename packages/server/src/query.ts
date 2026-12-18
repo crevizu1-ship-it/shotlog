@@ -325,6 +325,49 @@ export interface FixedTake {
   asset_id: number;
   pinned_at: string;
   reason: string | null;
+  /** The fixed file itself, for the storyboard picture. */
+  kind: string | null;
+  width: number | null;
+  height: number | null;
+  /** Prompt and note of the run that made the fixed file (null if not made by a recorded run). */
+  prompt: string | null;
+  run_note: string | null;
+}
+
+/** Storyboard (콘티) text of a cut. */
+export interface Conti {
+  /** 대사 혹은 설명 */
+  dialogue: string | null;
+  /** 비고 */
+  note: string | null;
+  updated_at: string;
+}
+
+function fixedRun(db: DB, assetId: number): { prompt: string | null; run_note: string | null } {
+  const r = db
+    .prepare(`SELECT r.prompt, r.note FROM run_output o JOIN run r ON r.id = o.run_id WHERE o.asset_id = ? ORDER BY (r.prompt IS NULL OR r.prompt = ''), o.run_id LIMIT 1`)
+    .get(assetId) as { prompt: string | null; note: string | null } | undefined;
+  return { prompt: r?.prompt ?? null, run_note: r?.note ?? null };
+}
+
+export function getConti(db: DB, cut: string): Conti | null {
+  return (db.prepare("SELECT dialogue, note, updated_at FROM conti WHERE cut = ?").get(cut) as Conti | undefined) ?? null;
+}
+
+/** Set a cut's storyboard text. A field left undefined keeps its value; null or "" clears it. */
+export function setConti(db: DB, cut: string, patch: { dialogue?: string | null; note?: string | null }): Conti | null {
+  const id = String(cut ?? "").trim();
+  if (!id) throw new ValidationError("cut is required");
+  const cur = getConti(db, id);
+  const pick = (v: string | null | undefined, old: string | null | undefined) => (v === undefined ? (old ?? null) : v?.trim() ? v : null);
+  const dialogue = pick(patch.dialogue, cur?.dialogue);
+  const note = pick(patch.note, cur?.note);
+  if (dialogue == null && note == null) db.prepare("DELETE FROM conti WHERE cut = ?").run(id);
+  else
+    db.prepare(
+      "INSERT INTO conti (cut, dialogue, note, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (cut) DO UPDATE SET dialogue = excluded.dialogue, note = excluded.note, updated_at = excluded.updated_at",
+    ).run(id, dialogue, note, new Date().toISOString());
+  return getConti(db, id);
 }
 
 export interface CutView {
@@ -341,6 +384,8 @@ export interface CutView {
   fixed: Record<string, FixedTake>;
   /** Most recently fixed take of any stage, or null. */
   fixedTake: FixedTake | null;
+  /** Storyboard text (콘티북), if any. */
+  conti: Conti | null;
   /**
    * Length for the proportional (Premiere-style) timeline: the fixed video
    * take's length, else the latest video take's, else the `duration` setting
@@ -395,11 +440,22 @@ export function listCuts(db: DB): CutView[] {
       const fixed: Record<string, FixedTake> = {};
       let latest: FixedTake | null = null;
       for (const p of pins.filter((p) => p.cut === c.id)) {
-        const f = { stage: p.stage, take_no: takeNoOf(db, c.id, p.asset_id), asset_id: p.asset_id, pinned_at: p.pinned_at, reason: p.reason };
+        const a = getAsset(db, p.asset_id);
+        const f = {
+          stage: p.stage,
+          take_no: takeNoOf(db, c.id, p.asset_id),
+          asset_id: p.asset_id,
+          pinned_at: p.pinned_at,
+          reason: p.reason,
+          kind: a?.kind ?? null,
+          width: a?.width ?? null,
+          height: a?.height ?? null,
+          ...fixedRun(db, p.asset_id),
+        };
         fixed[p.stage] = f;
         if (!latest || f.pinned_at > latest.pinned_at) latest = f;
       }
-      return { ...c, fixed, fixedTake: latest, ...cutDuration(db, c.id, fixed.video?.asset_id ?? null) };
+      return { ...c, fixed, fixedTake: latest, conti: getConti(db, c.id), ...cutDuration(db, c.id, fixed.video?.asset_id ?? null) };
     })
     .map((c, i, all) => {
       const start_sec = all.slice(0, i).reduce((s, x) => s + (x.duration_sec ?? 0), 0);

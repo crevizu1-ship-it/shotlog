@@ -6,6 +6,7 @@ import { CutClip } from "./components/CutClip";
 import { CutPanel, type PickMode } from "./components/CutPanel";
 import { AssetArea } from "./components/AssetPanel";
 import { ProjectPicker } from "./components/ProjectPicker";
+import { ContiTable } from "./components/ContiTable";
 import { Ruler } from "./components/Ruler";
 import { usePersisted } from "./hooks";
 import { CLIP_TOTAL_H, layoutClips, TAKES_Y, totalSeconds, type TimelineMode } from "./layout";
@@ -23,6 +24,10 @@ interface Data {
 
 export function App() {
   const [mode, setMode] = usePersisted<TimelineMode>("mode", "equal");
+  const [page, setPage] = usePersisted<"timeline" | "conti">("page", "timeline");
+  const [hlCut, setHlCut] = useState<string | null>(null);
+  /** 콘티 rows whose take history is open beside them. */
+  const [history, setHistory] = usePersisted<string[]>("contiHistory", []);
   const [pps, setPps] = usePersisted("pxPerSec", 60);
   const [expanded, setExpanded] = usePersisted<string[]>("expanded", []);
   const [view, setView] = useState<View>({ x: 40, y: 120, k: 1 });
@@ -34,7 +39,10 @@ export function App() {
   const canvas = useRef<CanvasHandle>(null);
   const fitted = useRef(false);
 
-  const wanted = useMemo(() => [...new Set([...expanded, ...[...selected.values()].map((s) => s.cut)])], [expanded, selected]);
+  const wanted = useMemo(
+    () => [...new Set([...expanded, ...(page === "conti" ? history : []), ...[...selected.values()].map((s) => s.cut)])],
+    [expanded, history, page, selected],
+  );
   const wantedRef = useRef(wanted);
   wantedRef.current = wanted;
 
@@ -160,6 +168,11 @@ export function App() {
       }
       return n;
     });
+  // 콘티: a row and its timeline clip light up together; clicking one shows the other.
+  const pickCut = (id: string, show: "row" | "clip") => {
+    setHlCut(id);
+    canvas.current?.centerOn(show === "row" ? `conti-${id}` : `clip-${id}`);
+  };
   const jumpGroup = (id: number) => {
     canvas.current?.centerOn(`group-${id}`);
     setHlGroup(id);
@@ -194,11 +207,11 @@ export function App() {
           </button>
         </div>
         <div role="group" aria-label="보기" className="seg-group">
-          <button type="button" className="seg on" aria-pressed>
+          <button type="button" className={`seg${page === "timeline" ? " on" : ""}`} aria-pressed={page === "timeline"} onClick={() => setPage("timeline")}>
             타임라인
           </button>
-          <button type="button" className="seg" disabled title="준비 중">
-            콘티북 (준비 중)
+          <button type="button" className={`seg${page === "conti" ? " on" : ""}`} aria-pressed={page === "conti"} onClick={() => setPage("conti")}>
+            콘티
           </button>
         </div>
       </header>
@@ -217,11 +230,43 @@ export function App() {
         <AssetArea groups={data?.groups ?? []} highlight={hlGroup} top={0} onChanged={() => void load()} />
         <div className="timeline" style={{ height: CLIP_TOTAL_H, width: layout.length ? layout[layout.length - 1].x + layout[layout.length - 1].w : 400 }}>
           {layout.map((item) => (
-            <CutClip key={item.cut.id} item={item} mode={mode} pxPerSec={pps} expanded={expanded.includes(item.cut.id)} onToggle={() => toggleCut(item.cut.id)} />
+            <CutClip
+              key={item.cut.id}
+              item={item}
+              mode={mode}
+              pxPerSec={pps}
+              expanded={expanded.includes(item.cut.id)}
+              onToggle={() => toggleCut(item.cut.id)}
+              highlight={hlCut === item.cut.id}
+              onPick={page === "conti" ? () => pickCut(item.cut.id, "row") : undefined}
+            />
           ))}
           {!layout.length && data && <p className="dim">아직 기록된 컷이 없습니다. .shotlog/inbox 에 사이드카를 넣거나 Claude에게 log_run 을 부탁하세요.</p>}
         </div>
-        {otherCuts.length > 0 && (
+        {page === "conti" && (
+          <ContiTable
+            layout={layout}
+            top={CLIP_TOTAL_H + 24}
+            view={view}
+            highlight={hlCut}
+            onPick={(c) => pickCut(c, "clip")}
+            onChanged={() => void load()}
+            open={history}
+            onToggle={(c) => setHistory((h) => (h.includes(c) ? h.filter((x) => x !== c) : [...h, c]))}
+            history={(c) => (
+              <CutPanel
+                cut={c}
+                takes={data?.takes[c]}
+                selected={new Set(selected.keys())}
+                onSelect={select}
+                onChanged={load}
+                onJumpGroup={jumpGroup}
+                onClose={() => setHistory((h) => h.filter((x) => x !== c))}
+              />
+            )}
+          />
+        )}
+        {page === "timeline" && otherCuts.length > 0 && (
           <div className="other-strip" style={{ top: CLIP_TOTAL_H + 14, left: 0 }} role="group" aria-label="메인 타임라인 밖 기록">
             <span className="dim">타임라인 밖 기록 (연결본·테스트 등):</span>
             {otherCuts.map((c) => (
@@ -237,7 +282,7 @@ export function App() {
             ))}
           </div>
         )}
-        {panels.length > 0 && (
+        {page === "timeline" && panels.length > 0 && (
           <div className="panels" style={{ top: takesTop }}>
             {panels.map((c) => (
               <CutPanel
