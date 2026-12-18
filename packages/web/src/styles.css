@@ -245,7 +245,7 @@ figure { margin: 0; font-size: 11px; color: #8a909c; display: flex; flex-directi
 .conti-line:last-child > .conti-row { border-bottom: 1px solid #b9b3a5; }
 .conti-headline { position: relative; z-index: 2; }
 .conti-history { flex: none; align-self: flex-start; padding: 6px 0 18px; color: var(--text); }
-.conti-row { display: grid; grid-template-columns: 150px 316px 340px 250px 1fr 52px; border-top: 1px solid #cfc9bb; flex: none; }
+.conti-row { display: grid; grid-template-columns: 150px 175px 375px 286px 1fr 52px; border-top: 1px solid #cfc9bb; flex: none; }
 .conti-row > * { padding: 10px 12px; border-left: 1px solid #cfc9bb; min-width: 0; }
 .conti-row > :first-child { border-left: 0; }
 .conti-head { position: relative; z-index: 2; background: #ebe7dc; border-top: 0; font-weight: 600; font-size: 13px; color: #4a463c; box-shadow: 0 1px 0 #b9b3a5; }
@@ -256,7 +256,7 @@ figure { margin: 0; font-size: 11px; color: #8a909c; display: flex; flex-directi
 .conti .dim { color: #7a7466; font-size: 12px; }
 .conti-picture { cursor: pointer; }
 .conti-pic { display: block; object-fit: contain; background: #111; border-radius: 3px; }
-.conti-nopic { width: 300px; height: 169px; display: grid; place-items: center; border: 1px dashed #b9b3a5; color: #8a8476; border-radius: 3px; }
+.conti-nopic { width: 150px; height: 84px; font-size: 12px; display: grid; place-items: center; border: 1px dashed #b9b3a5; color: #8a8476; border-radius: 3px; }
 .conti-text { display: block; width: 100%; min-height: 60px; background: none; border: 0; padding: 0; text-align: left; font: inherit; color: inherit; white-space: pre-wrap; cursor: text; line-height: 1.5; }
 .conti-text.empty { color: #a8a294; }
 .conti-text:hover { background: rgba(0, 0, 0, 0.03); }
@@ -278,7 +278,7 @@ figure { margin: 0; font-size: 11px; color: #8a909c; display: flex; flex-directi
 .conti-row.conti-head { background: #ebe7dc; border-top: 1px solid #b9b3a5; }
 .conti-line { position: relative; }
 .conti-row > .conti-cut { position: relative; }
-.conti-insert { position: absolute; left: 0; bottom: -7px; width: 466px; height: 14px; z-index: 3; background: none; border: 0; padding: 0; cursor: pointer; opacity: 0; }
+.conti-insert { position: absolute; left: 0; bottom: -7px; width: 325px; height: 14px; z-index: 3; background: none; border: 0; padding: 0; cursor: pointer; opacity: 0; }
 .conti-insert:hover, .conti-insert:focus-visible { opacity: 1; }
 .conti-insert::before { content: ""; position: absolute; left: 0; right: 0; top: 6px; height: 2px; background: #3b82f6; }
 .conti-insert .plus { position: absolute; left: 50%; top: -4px; transform: translateX(-50%); width: 22px; height: 22px; border-radius: 50%; background: #3b82f6; color: #fff; font-size: 16px; line-height: 22px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,0.3); }
@@ -287,7 +287,7 @@ figure { margin: 0; font-size: 11px; color: #8a909c; display: flex; flex-directi
 .conti-row:hover .conti-remove, .conti-remove:focus-visible { opacity: 1; }
 .conti-remove:hover { background: #d9534f; color: #fff; border-color: #d9534f; }
 .conti-picture { position: relative; }
-.conti-block { position: absolute; top: 14px; right: 18px; width: 28px; height: 28px; border-radius: 50%; border: 0; background: rgba(0,0,0,0.55); color: #fff; font-size: 17px; line-height: 28px; padding: 0; cursor: pointer; opacity: 0; }
+.conti-block { position: absolute; top: 12px; right: 12px; width: 22px; height: 22px; border-radius: 50%; border: 0; background: rgba(0,0,0,0.55); color: #fff; font-size: 14px; line-height: 22px; padding: 0; cursor: pointer; opacity: 0; }
 .conti-row:hover .conti-block, .conti-block.on, .conti-block:focus-visible { opacity: 1; }
 .conti-block.on { background: #b3261e; }
 .conti-line.blocked > .conti-row { background: #e4e1d9; color: #8a8476; }

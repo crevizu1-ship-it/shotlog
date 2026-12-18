@@ -4,7 +4,7 @@ import { clipFixed, type ClipLayout } from "../layout";
 import { cutLabel, secs } from "../util";
 
 export const CONTI_W = 1500;
-const PIC_W = 300;
+const PIC_W = 150;
 
 function clock(s: number) {
   const m = Math.floor(s / 60);
