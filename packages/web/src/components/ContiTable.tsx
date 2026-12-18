@@ -2,9 +2,11 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, BASE, type Cut } from "../api";
 import { clipFixed, type ClipLayout } from "../layout";
 import { cutLabel, secs } from "../util";
+import { SceneActions, SceneCell } from "./Scenes";
 
-export const CONTI_W = 1500;
+export const CONTI_W = 1564;
 const PIC_W = 150;
+const PIC_H = 200; // tall (9:16) pictures stop here
 
 function clock(s: number) {
   const m = Math.floor(s / 60);
@@ -13,10 +15,12 @@ function clock(s: number) {
 
 /** Fixed take as the storyboard picture: its own aspect ratio; a video plays on hover. */
 function Picture({ cut }: { cut: Cut }) {
-  const f = clipFixed(cut);
+  const f = cut.cover; // the decided take, else the newest
   const vid = useRef<HTMLVideoElement>(null);
-  if (!f) return <div className="conti-nopic">픽스 없음</div>;
-  const h = f.width && f.height ? Math.round((PIC_W * f.height) / f.width) : Math.round((PIC_W * 9) / 16);
+  if (!f) return <div className="conti-nopic">테이크 없음</div>;
+  const ratio = f.width && f.height ? f.width / f.height : 16 / 9;
+  const w = Math.min(PIC_W, Math.round(PIC_H * ratio));
+  const h = Math.round(w / ratio);
   const thumb = `${BASE}/api/thumbs/${f.asset_id}`;
   if (f.kind === "video")
     return (
@@ -29,7 +33,7 @@ function Picture({ cut }: { cut: Cut }) {
         loop
         playsInline
         preload="none"
-        style={{ width: PIC_W, height: h }}
+        style={{ width: w, height: h }}
         onMouseEnter={() => void vid.current?.play().catch(() => {})}
         onMouseLeave={() => vid.current?.pause()}
         onClick={(e) => {
@@ -40,7 +44,7 @@ function Picture({ cut }: { cut: Cut }) {
         title={`테이크 ${f.take_no ?? ""} · 마우스를 올리면 재생`}
       />
     );
-  return <img className="conti-pic" src={thumb} alt={`${cutLabel(cut.id)} 테이크 ${f.take_no ?? ""}`} style={{ width: PIC_W, height: h }} draggable={false} />;
+  return <img className="conti-pic" src={thumb} alt={`${cutLabel(cut.id)} 테이크 ${f.take_no ?? ""}`} style={{ width: w, height: h }} draggable={false} />;
 }
 
 /** Click to write; Ctrl+Enter or clicking away saves, Esc cancels. */
@@ -153,6 +157,7 @@ export function ContiTable({
 }) {
   const body = useRef<HTMLDivElement>(null);
   // Times on the finished video: cuts marked "안 씀" take no time.
+  const cuts = layout.map((l) => l.cut);
   const startOf = new Map<string, number>();
   let t = 0;
   for (const l of layout) {
@@ -167,6 +172,7 @@ export function ContiTable({
     <div className="conti" ref={body} style={{ top, left: 0 }} role="table" aria-label="콘티">
       <div className="conti-line conti-headline" style={shift ? { transform: `translateY(${shift}px)` } : undefined}>
       <div className="conti-row conti-head" role="row" style={{ width: CONTI_W }}>
+        <div role="columnheader">씬</div>
         <div role="columnheader">컷 (시간)</div>
         <div role="columnheader">이미지</div>
         <div role="columnheader">대사·설명</div>
@@ -176,12 +182,14 @@ export function ContiTable({
       </div>
       </div>
       <InsertLine after={null} onChanged={onChanged} />
-      {layout.map(({ cut, dur, estimated }) => {
+      {layout.map(({ cut, dur, estimated }, i) => {
         const f = clipFixed(cut);
+        const newScene = i > 0 && (cuts[i - 1].scene?.no ?? "") !== (cut.scene?.no ?? "");
         const start = startOf.get(cut.id) ?? 0;
         return (
-          <div key={cut.id} className={`conti-line${cut.blocked ? " blocked" : ""}`}>
-          <div id={`conti-${cut.id}`} className={`conti-row${highlight === cut.id ? " hl" : ""}`} role="row" style={{ width: CONTI_W }}>
+          <div key={cut.id} data-cut={cut.id} className={`conti-line${cut.blocked ? " blocked" : ""}`}>
+          <div id={`conti-${cut.id}`} className={`conti-row${highlight === cut.id ? " hl" : ""}${newScene ? " new-scene" : ""}`} role="row" style={{ width: CONTI_W }}>
+            <SceneCell cuts={cuts} index={i} onChanged={onChanged} />
             <button type="button" className="conti-cut" onClick={() => onPick(cut.id)} data-no-pan title="타임라인에서 보기">
               <strong>{cutLabel(cut.id)}</strong>
               {cut.blocked ? (
@@ -194,6 +202,7 @@ export function ContiTable({
               <span>{estimated ? `~${secs(dur)}` : secs(dur)}</span>
               {f?.take_no != null && <span className="dim">픽스 테이크 {f.take_no}</span>}
             </button>
+            <SceneActions cuts={cuts} index={i} onChanged={onChanged} />
             <button
               type="button"
               className="conti-remove"
@@ -213,6 +222,7 @@ export function ContiTable({
             </button>
             <div className="conti-picture" role="cell" onClick={() => onPick(cut.id)}>
               <Picture cut={cut} />
+              {cut.cover && !cut.cover.fixed && <span className="conti-latest">최신 · 픽스 전</span>}
               <button
                 type="button"
                 className={`conti-block${cut.blocked ? " on" : ""}`}
@@ -271,7 +281,7 @@ export function ContiTable({
           </div>
         );
       })}
-      {!layout.length && <p className="conti-empty" style={{ width: CONTI_W }}>아직 영상에 들어갈 컷(cut_001 …)이 없어요.</p>}
+      {!layout.length && <p className="conti-empty" style={{ width: CONTI_W }}>아직 컷이 없어요. 컷 번호가 든 이름(cut_001, c01, exit_c01 …)으로 기록하면 여기에 나와요.</p>}
     </div>
   );
 }

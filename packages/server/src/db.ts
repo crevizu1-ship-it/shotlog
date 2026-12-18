@@ -129,6 +129,26 @@ CREATE TABLE IF NOT EXISTS annotation (
 CREATE INDEX IF NOT EXISTS annotation_asset ON annotation(asset_id, created_at);
 
 -- Which cut a run is shown in when that differs from run.cut (run.cut itself is never changed).
+-- A record name shown inside a cut (home) or kept out of the video (home NULL), set by hand; wins over the name rule.
+CREATE TABLE IF NOT EXISTS cut_link (
+  id         TEXT PRIMARY KEY,
+  home       TEXT,
+  created_at TEXT NOT NULL
+);
+
+-- Scene names (씬); which scene a cut is in sits on the cut (cut.scene).
+CREATE TABLE IF NOT EXISTS scene (
+  no   TEXT PRIMARY KEY,
+  name TEXT
+);
+
+-- Where a record node (by its key) was dragged on the canvas.
+CREATE TABLE IF NOT EXISTS node_place (
+  key TEXT PRIMARY KEY,
+  ax  REAL NOT NULL,
+  ay  REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS conti (
   cut        TEXT PRIMARY KEY,
   dialogue   TEXT,
@@ -182,6 +202,8 @@ function migrate(db: DatabaseSync) {
   }
   // "일단 안 씀": the cut keeps its place but is left out of the video for now.
   if (!cols("cut").includes("blocked_at")) db.exec("ALTER TABLE cut ADD COLUMN blocked_at TEXT");
+  // Scene set by hand: NULL = read it from the cut's name or storyboard note, '' = none.
+  if (!cols("cut").includes("scene")) db.exec("ALTER TABLE cut ADD COLUMN scene TEXT");
   if (!cols("ref_group").includes("ax")) {
     // Where the user dragged the bundle's box among the assets on the canvas (null = automatic place).
     db.exec("ALTER TABLE ref_group ADD COLUMN ax REAL");

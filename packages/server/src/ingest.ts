@@ -1,3 +1,4 @@
+import { resolveCut } from "./cuts.js";
 import fs from "node:fs";
 import path from "node:path";
 import { dataPaths, type Config } from "./config.js";
@@ -181,6 +182,8 @@ export async function ingestSidecar(cfg: Config, db: DB, raw: unknown, sidecarNa
     }
     const outDepth = rows.reduce((m, r) => Math.max(m, r.asset.depth), 0) + 1;
 
+    // c1, 컷01, cut_1 … for a cut that is already here: record under the name it has.
+    if (s.cut) s.cut = resolveCut(db, s.cut);
     if (s.cut) db.prepare("INSERT OR IGNORE INTO cut (id, created_at) VALUES (?, ?)").run(s.cut, now());
     const seed = s.settings?.seed;
     const r = db

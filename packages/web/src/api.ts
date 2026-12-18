@@ -71,7 +71,7 @@ export interface Take {
   groups: RunGroupRef[];
   fixedFor: string[];
   origin: { cut: string; reason: string | null; confidence: string | null } | null;
-  group: { id: number; label: string; color: string | null; collapsed: boolean } | null;
+  group: { id: number; label: string; color: string | null; collapsed: boolean; record?: string } | null;
   annotations: Annotation[];
 }
 
@@ -94,8 +94,35 @@ export interface Conti {
   updated_at: string;
 }
 
+export interface Cover {
+  cut: string;
+  take_no: number | null;
+  asset_id: number;
+  kind: string;
+  width: number | null;
+  height: number | null;
+  fixed: boolean;
+}
+
+/** A record outside the video (thumbnail, costume, joins …), drawn as a node beside the timeline. */
+export interface RecordNode {
+  key: string;
+  label: string;
+  cuts: string[];
+  takes: number;
+  cover: Cover;
+  removed: boolean;
+  ax: number | null;
+  ay: number | null;
+}
+
 export interface Cut {
   id: string;
+  label: string;
+  main: boolean;
+  scene: { no: string; name: string | null } | null;
+  records: string[];
+  cover: Cover | null;
   title: string | null;
   created_at: string;
   takes: number;
@@ -125,6 +152,8 @@ export interface Group {
   ay: number | null;
   members: (Asset & { order: number; label: string | null; sources: SourceNode[] })[];
   runs: number;
+  cover_id: number | null;
+  cover_fixed: boolean;
 }
 
 export interface SourceNode {
@@ -192,6 +221,11 @@ export const api = {
   project: () => req<{ project: string; key?: string; name?: string }>("GET", "/api/project"),
   projects: () => req<{ default: string; projects: ProjectEntry[] }>("GET", "/api/projects"),
   cuts: () => req<Cut[]>("GET", "/api/cuts"),
+  records: () => req<RecordNode[]>("GET", "/api/records"),
+  placeRecord: (key: string, ax: number | null, ay: number | null) => req("POST", "/api/records/place", { key, ax, ay }),
+  linkRecords: (records: string[], action: "attach" | "detach" | "auto", cut?: string) => req("POST", "/api/records/link", { records, action, cut }),
+  /** Scene of cuts: "1", "" = none, null = read it from names and notes. */
+  setScene: (cuts: string[], scene: string | null, name?: string) => req("POST", "/api/scenes", { cuts, scene, name }),
   insertCut: (after: string | null) => req<{ id: string }>("POST", "/api/cuts/insert", { after }),
   cutAction: (cut: string, action: "remove" | "restore" | "block" | "unblock" | "move", after?: string | null) =>
     req<{ ok: true }>("POST", `/api/cuts/${encodeURIComponent(cut)}/${action}`, action === "move" ? { after: after ?? null } : {}),

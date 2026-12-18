@@ -6,6 +6,7 @@ import { after, before, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { dataPaths, type Config } from "../src/config.js";
+import { cutMap, parseCutName, resolveCut } from "../src/cuts.js";
 import { openDb, type DB } from "../src/db.js";
 import { ingestSidecar } from "../src/ingest.js";
 import { checkInputs } from "../src/inspect.js";
@@ -19,7 +20,12 @@ import {
   listCuts,
   listTakes,
   setConti,
+  findTake,
   insertCut,
+  setScene,
+  linkRecord,
+  listRecords,
+  placeRecord,
   moveCut,
   removeCut,
   blockCut,
@@ -181,6 +187,7 @@ test("MCP server over stdio: log_run, list_takes, add_note, set_fixed", async ()
     assert.deepEqual(tools, [
       "add_group_member",
       "add_note",
+      "attach_record",
       "check_inputs",
       "create_group",
       "edit_cut",
@@ -196,6 +203,7 @@ test("MCP server over stdio: log_run, list_takes, add_note, set_fixed", async ()
       "remove_group_member",
       "set_conti",
       "set_fixed",
+      "set_scene",
       "show_in_cut",
       "take_group",
       "update_group",
@@ -291,4 +299,137 @@ test("insert, move, take out and block cuts without renaming any", () => {
   for (const c of ["cut00a", "cut01a", "cut01b"]) removeCut(db, c);
   assert.ok(!listCuts(db).some((c) => c.id === "cut01a"), "an empty inserted cut is simply dropped");
   assert.deepEqual(order(), before);
+});
+
+test("cut names are read leniently", () => {
+  const is = (id: string) => {
+    const n = parseCutName(id);
+    return n && [n.series, n.scene, n.num, n.sub, n.rest];
+  };
+  for (const id of ["cut_001", "cut01", "c01", "C1", "shot01", "컷01", "컷 1", "1"]) assert.deepEqual(is(id), ["", 0, 1, "", ""], id);
+  assert.deepEqual(is("exit_c01b"), ["exit", 0, 1, "b", ""]);
+  assert.deepEqual(is("ai_idol_cut_003"), ["ai_idol", 0, 3, "", ""]);
+  assert.deepEqual(is("s1c01"), ["", 1, 1, "", ""]);
+  assert.deepEqual(is("exit_c02_air2"), ["exit", 0, 2, "", "air2"]);
+  assert.deepEqual(is("exit_c02r_leader"), ["exit", 0, 2, "r", "leader"]);
+  assert.deepEqual(is("c01v"), ["", 0, 1, "", "v"]);
+  assert.deepEqual(is("c02v2"), ["", 0, 2, "", "v2"]);
+  assert.deepEqual(is("t01_13cut_01"), ["t01_13", 0, 1, "", ""]);
+  for (const id of ["exit_thumb_v10", "exit_stage5", "exit_s1_animatic", "join_F0442", "sheet_A", "misc", "remove_person", "exit_face_refs"]) assert.equal(parseCutName(id), null, id);
+});
+
+test("a project with prefixed names: cuts, records inside cuts, and nodes", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shotlog-prefix-"));
+  const d = openDb(path.join(dir, "t.db"));
+  try {
+    let t = 0;
+    const run = (cut: string, n = 1) => {
+      for (let i = 0; i < n; i++) {
+        const at = new Date(Date.UTC(2026, 0, 1, 0, t++)).toISOString();
+        d.prepare("INSERT OR IGNORE INTO cut (id, created_at) VALUES (?, ?)").run(cut, at);
+        const a = Number(d.prepare("INSERT INTO asset (sha256, path, kind, origin, created_at) VALUES (?, ?, 'image', 'generated', ?)").run(`h${t}`, `${cut}_${t}.png`, at).lastInsertRowid);
+        const r = Number(d.prepare("INSERT INTO run (provider, stage, cut, created_at) VALUES ('manual', 'ref_image', ?, ?)").run(cut, at).lastInsertRowid);
+        const no = (d.prepare("SELECT COUNT(*) AS n FROM run_output o JOIN run r ON r.id = o.run_id WHERE r.cut = ?").get(cut) as { n: number }).n + 1;
+        d.prepare("INSERT INTO run_output (run_id, asset_id, idx, take_no) VALUES (?, ?, 0, ?)").run(r, a, no);
+      }
+    };
+    run("exit_c02", 3);
+    run("exit_c01");
+    run("exit_c02c");
+    run("exit_c02_air", 2);
+    run("exit_c02c_crowd");
+    run("exit_c02r_leader");
+    run("exit_thumb_v11");
+    run("exit_thumb_v2", 2);
+    run("exit_runup");
+    run("old_c01");
+    const main = () => listCuts(d).filter((c) => c.main).map((c) => [c.id, c.label, c.takes]);
+    assert.deepEqual(main(), [["exit_c01", "cut_001", 1], ["exit_c02", "cut_002", 6], ["exit_c02c", "cut_002c", 2]]);
+    assert.deepEqual([...new Set(listTakes(d, "exit_c02").map((x) => x.group?.label ?? null))].sort(), ["air", null, "r_leader"].sort());
+    assert.equal(resolveCut(d, "cut_2"), "exit_c02");
+    assert.equal(resolveCut(d, "2C"), "exit_c02c");
+    assert.equal(resolveCut(d, "cut_009"), "cut_009");
+
+    // Nodes: versions share one, its picture is the newest version until something is fixed.
+    const node = (k: string) => listRecords(d).find((n) => n.key === k);
+    assert.deepEqual(listRecords(d).map((n) => n.key).sort(), ["exit_runup", "exit_thumb_v*", "old_c01"]);
+    assert.equal(node("exit_thumb_v*")!.cover!.cut, "exit_thumb_v11");
+    setFixed(d, "exit_thumb_v2", 1);
+    assert.deepEqual([node("exit_thumb_v*")!.cover!.cut, node("exit_thumb_v*")!.cover!.fixed], ["exit_thumb_v2", true]);
+    placeRecord(d, "exit_runup", 40, -80);
+    assert.equal(node("exit_runup")!.ay, -80);
+
+    // By hand wins over the rule, both ways, and "auto" undoes it.
+    linkRecord(d, "exit_runup", { cut: "cut_001" });
+    assert.equal(node("exit_runup"), undefined);
+    assert.equal(listTakes(d, "exit_c01").length, 2);
+    linkRecord(d, "exit_c02_air", { cut: null });
+    assert.ok(node("exit_c02_air"));
+    linkRecord(d, "exit_c02_air", "auto");
+    assert.equal(cutMap(d).home.get("exit_c02_air")!.cut, "exit_c02");
+    assert.throws(() => linkRecord(d, "exit_runup", { cut: "cut_077" }), ValidationError);
+
+    // Fixing a take of a record inside the cut decides the cut's picture.
+    setFixed(d, "exit_c02", 1);
+    d.prepare("UPDATE pin SET pinned_at = '2026-01-02' WHERE cut = 'exit_c02'").run();
+    setFixed(d, "exit_c02_air", 2);
+    assert.equal(listCuts(d).find((c) => c.id === "exit_c02")!.cover!.cut, "exit_c02_air");
+    assert.equal(listTakes(d, "exit_c02").filter((x) => x.fixedFor.length).length, 1);
+
+    // "cut_002" written by someone else is the same cut and stands for it.
+    d.prepare("INSERT INTO cut (id, created_at) VALUES ('cut_002', '2026-03-01')").run();
+    setConti(d, "exit_c02", { dialogue: "hi" });
+    const c2 = listCuts(d).find((c) => c.label === "cut_002")!;
+    assert.deepEqual([c2.id, c2.takes, c2.conti?.dialogue], ["cut_002", 6, "hi"]);
+    assert.equal(findTake(d, "cut_2", 3).cut, "exit_c02");
+    d.prepare("DELETE FROM cut WHERE id = 'cut_002'").run();
+
+    // A cut recorded later still goes to its place after someone edited the order.
+    insertCut(d, "exit_c01");
+    run("exit_c02a");
+    assert.deepEqual(main().map((c) => c[0]), ["exit_c01", "exit_c01a", "exit_c02", "exit_c02a", "exit_c02c"]);
+  } finally {
+    d.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scenes: read from names and notes, set by hand, inherited by new cuts", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shotlog-scene-"));
+  const d = openDb(path.join(dir, "t.db"));
+  try {
+    let t = 0;
+    const cut = (id: string) => {
+      d.prepare("INSERT INTO cut (id, created_at) VALUES (?, ?)").run(id, new Date(Date.UTC(2026, 0, 1, 0, t++)).toISOString());
+    };
+    const scenes = () => Object.fromEntries(listCuts(d).map((c) => [c.id, c.scene && `${c.scene.no}:${c.scene.name ?? ""}`]));
+    cut("cut_001");
+    cut("cut_002");
+    cut("s02_c003");
+    setConti(d, "cut_001", { note: "#1 공연장 (지하) · 0:00 시작" });
+    assert.deepEqual(scenes(), { cut_001: "1:공연장 (지하)", cut_002: null, s02_c003: "2:" });
+    // Cut numbers run through the video: the scene in a name does not make another cut.
+    assert.equal(resolveCut(d, "s1c1"), "cut_001");
+    assert.equal(resolveCut(d, "cut_3"), "s02_c003");
+    assert.equal(resolveCut(d, "s2_c01"), "s2_c01");
+
+    setScene(d, ["cut_1", "cut_2"], "S01", "극장");
+    setScene(d, ["cut_003"], "1a");
+    assert.deepEqual(scenes(), { cut_001: "1:극장", cut_002: "1:극장", s02_c003: "1A:" });
+    const id = insertCut(d, "cut_002");
+    assert.equal(scenes()[id], "1:극장");
+    setScene(d, ["cut_001"], "");
+    assert.equal(scenes().cut_001, null);
+    setScene(d, ["cut_001"], null);
+    assert.equal(scenes().cut_001, "1:극장");
+    assert.throws(() => setScene(d, ["cut_099"], "3"), ValidationError);
+
+    // The same number in two scenes is two cuts.
+    cut("s7c10");
+    cut("s8c10");
+    assert.equal(listCuts(d).filter((c) => /c10$/.test(c.id)).length, 2);
+  } finally {
+    d.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

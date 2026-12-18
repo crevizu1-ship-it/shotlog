@@ -4,6 +4,7 @@
 // registered name or folder), else SHOTLOG_PROJECT, else the current folder if
 // it has .shotlog/. Anything else returns "not activated" and writes nothing.
 // stdout carries the MCP protocol: all logging goes to stderr.
+import { cutMap, resolveCut, type CutMap } from "./cuts.js";
 import fs from "node:fs";
 import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -22,7 +23,7 @@ import {
   deleteTakeGroup,
   getAsset,
   getGroupView,
-  getTake,
+  findTake,
   listCuts,
   listGroups,
   listTakeGroups,
@@ -31,6 +32,8 @@ import {
   setFixed,
   setTakeGroup,
   insertCut,
+  setScene,
+  linkRecord,
   moveCut,
   removeCut,
   blockCut,
@@ -103,6 +106,16 @@ const OPT_IN =
 
 const server = new McpServer({ name: "shotlog", version: "0.0.1" });
 
+/** Tell the recording AI how its cut name was read, when that is not what it wrote. */
+function cutHint(asked: string, cut: string, map: CutMap, isNew: boolean): string | null {
+  const said = asked !== cut ? `"${asked}" was recorded as ${cut}. ` : "";
+  const home = map.home.get(cut);
+  if (home)
+    return `${said}${cut} is not a cut of its own: it shows inside ${home.cut}${home.label ? ` in a box "${home.label}"` : ""}. Next time use cut: "${home.cut}"${home.label ? `, tag: "${home.label}"` : ""}.`;
+  if (map.main.includes(cut)) return isNew ? `${said}${cut} is a new cut of the video. If you meant an existing one: ${map.main.slice(0, 60).join(", ")}.` : said || null;
+  return `${said}No cut of this video matches "${cut}", so it shows as a node beside the timeline. Fine for a thumbnail or costume; if it belongs to a cut, use attach_record and next time cut: "cut_NNN" + tag.`;
+}
+
 server.registerTool(
   "log_run",
   {
@@ -113,7 +126,14 @@ server.registerTool(
       provider: z.enum(PROVIDERS),
       model: z.string().optional(),
       job_id: z.string().optional().describe("Provider job id; the same provider + job_id is only logged once"),
-      cut: z.string().optional(),
+      cut: z
+        .string()
+        .optional()
+        .describe(
+          "The cut it is for: cut_NNN (cut_002); a sub-cut adds a letter (cut_002a); with a scene, s01_c003 also works (or use set_scene). Only the cut goes here: put a variant or purpose in `tag` (cut cut_002 + tag \"air\", not cut_002_air). " +
+            "Unsure which cut → call list_cuts first and reuse an existing one. Not for one cut (thumbnail, costume, logo) → a short name without a cut number (thumb_v3).",
+        ),
+      tag: z.string().optional().describe("Variant or purpose within the cut (\"air\", \"손 수정\"): the takes go in a box with this label in the cut's history"),
       stage: z.enum(STAGES).optional(),
       prompt: z.string().optional(),
       negative: z.string().optional(),
@@ -139,13 +159,27 @@ server.registerTool(
       created_by: z.string().optional(),
     },
   },
-  wrap(async ({ project: p, ...sidecar }) => {
+  wrap(async ({ project: p, tag, ...sidecar }) => {
     const { cfg, db } = project(p);
+    const asked = sidecar.cut;
+    const known = asked ? cutMap(db).names : null;
+    if (asked) sidecar.cut = resolveCut(db, asked);
     const slug = `${sidecar.provider}_${(sidecar.job_id ?? "run").replace(/[^\w.-]+/g, "_")}`;
     const r = await writeAndIngest(cfg, db, { ...sidecar, created_by: sidecar.created_by ?? "claude" }, `${slug}.json`);
     if (!r.ok) throw new Error(r.error);
-    const takes = sidecar.cut ? listTakes(db, sidecar.cut).filter((t) => t.run_id === r.runId).map((t) => t.take_no) : [];
-    return { run_id: r.runId, duplicate: r.duplicate, cut: sidecar.cut ?? null, takes };
+    const cut = sidecar.cut;
+    if (!cut) return { run_id: r.runId, duplicate: r.duplicate, cut: null, takes: [], hint: "No cut given: this shows nowhere on the timeline. If it is for a cut, log with cut: cut_NNN." };
+    const map = cutMap(db);
+    const home = map.home.get(cut);
+    const mine = listTakes(db, home?.cut ?? cut).filter((t) => t.run_id === r.runId);
+    if (tag?.trim() && mine.length && !r.duplicate) {
+      const box = listTakeGroups(db, home?.cut ?? cut).find((g) => g.label === tag.trim());
+      const ts = mine.map((t) => ({ cut: t.cut, take_no: t.take_no }));
+      if (box) setTakeGroup(db, ts, box.id);
+      else createTakeGroup(db, { cut: home?.cut ?? cut, label: tag, created_by: "claude", takes: ts });
+    }
+    const hint = cutHint(asked!, cut, map, !known!.has(cut));
+    return { run_id: r.runId, duplicate: r.duplicate, cut, takes: mine.map((t) => t.take_no), ...(hint ? { hint } : {}) };
   }),
 );
 
@@ -161,7 +195,10 @@ server.registerTool(
     description: OPT_IN + "List the takes of one cut (take 1 first) with model, prompt, depth, notes and fixed status.",
     inputSchema: { project: projectArg, cut: z.string() },
   },
-  wrap(({ project: p, cut }) => listTakes(project(p).db, cut).map(takeSummary)),
+  wrap(({ project: p, cut }) => {
+    const { db } = project(p);
+    return listTakes(db, resolveCut(db, cut)).map(takeSummary);
+  }),
 );
 
 const takeRef = z.object({ cut: z.string().describe("The cut the take was recorded under"), take: z.number().int().positive() });
@@ -187,7 +224,7 @@ server.registerTool(
   },
   wrap(({ project: p, action, id, cut, label, color, collapsed, takes }) => {
     const { db } = project(p);
-    const ts = (takes ?? []).map((t) => ({ cut: t.cut, take_no: t.take }));
+    const ts = (takes ?? []).map((t) => findTake(db, t.cut, t.take)).map((t) => ({ cut: t.cut, take_no: t.take_no }));
     const need = <T,>(v: T | undefined, n: string): T => {
       if (v === undefined) throw new Error(`${n} is required for ${action}`);
       return v;
@@ -196,7 +233,7 @@ server.registerTool(
       case "list":
         return listTakeGroups(db, cut);
       case "create":
-        return createTakeGroup(db, { cut: need(cut, "cut"), label: need(label, "label"), color, created_by: "claude", takes: ts });
+        return createTakeGroup(db, { cut: resolveCut(db, need(cut, "cut")), label: need(label, "label"), color, created_by: "claude", takes: ts });
       case "update":
         return updateTakeGroup(db, need(id, "id"), { label, color, collapsed });
       case "add":
@@ -226,10 +263,9 @@ server.registerTool(
   },
   wrap(({ project: p, take, to_cut, reason, confidence }) => {
     const { db } = project(p);
-    const t = getTake(db, take.cut, take.take);
-    if (!t) throw new Error(`no take ${take.take} in ${take.cut}`);
-    assignRun(db, t.run_id, to_cut ?? null, reason, confidence);
-    return { run_id: t.run_id, recorded_as: take.cut, shown_in: to_cut ?? take.cut };
+    const t = findTake(db, take.cut, take.take);
+    assignRun(db, t.run_id, to_cut ? resolveCut(db, to_cut) : null, reason, confidence);
+    return { run_id: t.run_id, recorded_as: t.cut, shown_in: to_cut ?? t.cut };
   }),
 );
 
@@ -241,8 +277,7 @@ server.registerTool(
   },
   wrap(({ project: p, cut, take }) => {
     const { cfg, db } = project(p);
-    const t = getTake(db, cut, take);
-    if (!t) throw new Error(`no take ${take} in cut ${cut}`);
+    const t = findTake(db, cut, take);
     return { ...t, absolute_path: t.asset.path ? path.join(cfg.project, t.asset.path) : null };
   }),
 );
@@ -270,8 +305,7 @@ server.registerTool(
     let assetId = asset_id;
     if (assetId == null) {
       if (!cut || take == null) throw new Error("give cut + take, or asset_id");
-      const t = getTake(db, cut, take);
-      if (!t) throw new Error(`no take ${take} in cut ${cut}`);
+      const t = findTake(db, cut, take);
       assetId = t.asset.id;
     } else if (!getAsset(db, assetId)) throw new Error(`unknown asset ${assetId}`);
     return addAnnotation(db, { asset_id: assetId, kind: strokes ? "markup" : "note", text, strokes, time_sec, author: author ?? "claude" });
@@ -290,7 +324,11 @@ server.registerTool(
       reason: z.string().optional(),
     },
   },
-  wrap(({ project: p, cut, take, stage, reason }) => setFixed(project(p).db, cut, take, { stage, reason })),
+  wrap(({ project: p, cut, take, stage, reason }) => {
+    const { db } = project(p);
+    const t = findTake(db, cut, take);
+    return setFixed(db, t.cut, t.take_no, { stage, reason });
+  }),
 );
 
 server.registerTool(
@@ -377,13 +415,53 @@ server.registerTool(
 );
 
 server.registerTool(
+  "set_scene",
+  {
+    description:
+      OPT_IN +
+      "Put cuts in a scene (씬), shown in the S column of the 콘티 table and above the timeline, when the user says which scene they are in. " +
+      "Also renames a scene. By itself a cut's scene is read from its name (s1c01) or a \"#1 장소\" heading in its storyboard note; what is set here wins. Cut names do not change.",
+    inputSchema: {
+      project: projectArg,
+      cuts: z.array(z.string()).min(1).describe("Cuts to put in the scene"),
+      scene: z.string().nullable().describe("Scene number, e.g. \"1\" or \"1A\"; \"\" = no scene; null = back to automatic"),
+      name: z.string().optional().describe("Scene name, e.g. 공연장; omit to leave it"),
+    },
+  },
+  wrap(({ project: p, cuts, scene, name }) => setScene(project(p).db, cuts, scene, name)),
+);
+
+server.registerTool(
+  "attach_record",
+  {
+    description:
+      OPT_IN +
+      "Where a record name shows in the viewer, when the name rule got it wrong or the user says so. By rule, a name with a cut number is that cut (c01, exit_c01, shot01), " +
+      "a longer name after the number shows inside the cut (exit_c02_air → box \"air\" in cut_002), and a name without a number is a node beside the timeline. " +
+      "attach: show `record` inside `cut`. detach: keep it out of the video, as a node. auto: back to the rule. Nothing is renamed or deleted.",
+    inputSchema: {
+      project: projectArg,
+      action: z.enum(["attach", "detach", "auto"]),
+      record: z.string().describe("The name it was recorded under, e.g. exit_runup"),
+      cut: z.string().optional().describe("attach: the cut, e.g. cut_002"),
+    },
+  },
+  wrap(({ project: p, action, record, cut }) => {
+    const { db } = project(p);
+    if (action === "attach" && !cut) throw new Error("cut is required");
+    linkRecord(db, record, action === "auto" ? "auto" : { cut: action === "attach" ? cut! : null });
+    return { ok: true, record, shown_in: cutMap(db).home.get(record)?.cut ?? null };
+  }),
+);
+
+server.registerTool(
   "edit_cut",
   {
     description:
       OPT_IN +
       "Change the video's list of cuts, only when the user asks. insert: a new empty cut after `after` (omit for before the first cut); " +
       "it is named after the cut before it with a letter (cut_003 → cut_003a) so existing cut names and their records never change. " +
-      "move: put `cut` right after `after`. remove / restore: take a cut out of the video or put it back (its takes and files stay; it shows under 타임라인 밖 기록). " +
+      "move: put `cut` right after `after`. remove / restore: take a cut out of the video or put it back (its takes and files stay; it shows under 뺀 컷). " +
       "block / unblock: 일단 안 씀 — the cut keeps its place, dimmed, and is left out of the video's length.",
     inputSchema: {
       project: projectArg,
@@ -395,6 +473,8 @@ server.registerTool(
   },
   wrap(async ({ project: p, action, cut, after, title }) => {
     const { db } = project(p);
+    after = after && resolveCut(db, after);
+    cut = cut && resolveCut(db, cut);
     if (action === "insert") return { inserted: insertCut(db, after ?? null, title) };
     if (!cut) throw new Error("cut is required");
     if (action === "move") moveCut(db, cut, after ?? null);
@@ -420,6 +500,7 @@ server.registerTool(
   },
   wrap(async ({ project: p, cut, dialogue, note }) => {
     const { db } = project(p);
+    cut = resolveCut(db, cut);
     return { cut, conti: setConti(db, cut, { dialogue, note }) };
   }),
 );

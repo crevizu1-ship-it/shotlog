@@ -7255,6 +7255,148 @@ var require_dist = __commonJS({
   }
 });
 
+// packages/server/src/cuts.ts
+function parseCutName(id) {
+  const s = id.trim().toLowerCase();
+  const m = /^(?:(.*?)(?:^|[\s_.-]|(?<=\d)))?(?:cut|shot|c|컷)[\s_.-]*(\d{1,4})(?!\d)(.*)$/.exec(s) ?? /^()(\d{1,4})([a-z]{0,2})$/.exec(s);
+  if (!m) return null;
+  const tail = m[3];
+  let series = (m[1] ?? "").replace(/[\s_.-]+$/, "");
+  let scene = 0;
+  const sc = /(?:^|[\s_.-])(?:s|sc|scene|씬)[\s_.-]*(\d+)$/.exec(series);
+  if (sc) {
+    scene = Number(sc[1]);
+    series = series.slice(0, sc.index).replace(/[\s_.-]+$/, "");
+  }
+  const plain = /^[\s_.-]?([a-z]{1,2})$/.exec(tail);
+  if (plain?.[1] === "v") return { series, scene, num: Number(m[2]), sub: "", rest: "v" };
+  if (!tail || plain) return { series, scene, num: Number(m[2]), sub: plain?.[1] ?? "", rest: "" };
+  const lead = /^v\d/.test(tail) ? "" : /^([a-z]{1,2})(?![a-z])/.exec(tail)?.[1] ?? "";
+  return { series, scene, num: Number(m[2]), sub: lead, rest: tail.slice(lead.length).replace(/^[\s_.-]+/, "") };
+}
+function cutNameLabel(n) {
+  return `${n.scene ? `s${n.scene}_` : ""}cut_${String(n.num).padStart(3, "0")}${n.sub}`;
+}
+function sceneNo(v) {
+  const s = String(v ?? "").trim().replace(/^(?:scene|sc|s|씬)?\s*[#_.-]*\s*(?=\d)/i, "");
+  return s.replace(/^0+(?=\d)/, "").toUpperCase();
+}
+var keyOf = (n) => `${n.scene}|${n.num}|${n.sub}`;
+function cmpName(a, b) {
+  return a.scene - b.scene || a.num - b.num || a.sub.length - b.sub.length || (a.sub < b.sub ? -1 : a.sub > b.sub ? 1 : 0);
+}
+function find(byKey, names, n) {
+  const same3 = byKey.get(keyOf(n));
+  if (same3) return same3;
+  const hits = [...new Set(byKey.values())].filter((id) => {
+    const x = names.get(id);
+    return x.num === n.num && x.sub === n.sub && (!n.scene || !x.scene);
+  });
+  return hits.length === 1 ? hits[0] : void 0;
+}
+function cutMap(db) {
+  const rows = db.prepare("SELECT c.id, c.pos, c.created_at, c.scene, (SELECT note FROM conti WHERE cut = c.id) AS conti, (SELECT COUNT(*) FROM run r WHERE r.cut = c.id) AS runs FROM cut c ORDER BY c.created_at, c.id").all();
+  const links = new Map(db.prepare("SELECT id, home FROM cut_link").all().map((l) => [l.id, l.home]));
+  const names = new Map(rows.map((r) => [r.id, parseCutName(r.id)]));
+  const weight = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    const n = names.get(r.id);
+    if (n && !n.rest) weight.set(n.series, (weight.get(n.series) ?? 0) + r.runs);
+  }
+  let series = "";
+  for (const [s, w] of weight) if (w > (weight.get(series) ?? 0)) series = s;
+  const ours = (n) => n.series === "" || n.series === series;
+  const byKey = /* @__PURE__ */ new Map();
+  const home = /* @__PURE__ */ new Map();
+  const detached = /* @__PURE__ */ new Set();
+  for (const r of rows) {
+    const n = names.get(r.id);
+    if (links.has(r.id)) {
+      if (links.get(r.id) == null) detached.add(r.id);
+      continue;
+    }
+    if (!n || n.rest || !ours(n)) continue;
+    const first = byKey.get(keyOf(n));
+    if (!first || names.get(first).series !== "" && n.series === "") byKey.set(keyOf(n), r.id);
+  }
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const sceneOf = (id) => {
+    const r = byId.get(id);
+    if (r.scene != null) return { no: r.scene, name: null, set: true };
+    const n = names.get(id);
+    const h = /^\s*(?:s#|#|씬)\s*(\d+[a-z]?)(?![\da-z])[.):\s]*([^·\n]*)/i.exec(r.conti ?? "");
+    if (n?.scene) return { no: String(n.scene), name: h && sceneNo(h[1]) === String(n.scene) ? h[2].trim() || null : null, set: false };
+    return h ? { no: sceneNo(h[1]), name: h[2].trim() || null, set: false } : null;
+  };
+  for (const [key, id] of [...byKey]) {
+    const n = names.get(id);
+    if (!n.scene) continue;
+    const plain = byKey.get(keyOf({ ...n, scene: 0 }));
+    const twins = [...byKey.values()].filter((x) => names.get(x).scene && names.get(x).num === n.num && names.get(x).sub === n.sub);
+    const known = plain && sceneOf(plain);
+    if (plain && twins.length === 1 && (!known || known.no === String(n.scene))) byKey.set(key, plain);
+  }
+  for (const r of rows) {
+    const n = names.get(r.id);
+    if (links.has(r.id) || !n || n.rest || !ours(n)) continue;
+    const cut = byKey.get(keyOf(n));
+    if (cut !== r.id) home.set(r.id, { cut, label: "", by: "rule" });
+  }
+  for (const r of rows) {
+    const n = names.get(r.id);
+    if (links.has(r.id) || !n?.rest || !ours(n)) continue;
+    const own2 = find(byKey, names, n);
+    const cut = own2 ?? find(byKey, names, { ...n, sub: "" });
+    if (cut) home.set(r.id, { cut, label: own2 ? n.rest : [n.sub, n.rest].filter(Boolean).join("_"), by: "rule" });
+  }
+  const isMain = new Set(byKey.values());
+  for (const [id, to] of links) {
+    if (to == null) continue;
+    const cut = home.get(to)?.cut ?? to;
+    if (cut !== id && isMain.has(cut)) home.set(id, { cut, label: id, by: "user" });
+  }
+  const posOf = new Map(rows.map((r) => [r.id, r.pos]));
+  for (const r of rows) {
+    const h = home.get(r.id);
+    if (h?.label === "" && posOf.get(h.cut) == null) posOf.set(h.cut, r.pos);
+  }
+  const all = rows.filter((r) => isMain.has(r.id)).map((r) => ({ id: r.id, pos: posOf.get(r.id) ?? null }));
+  const order = all.filter((r) => r.pos != null).sort((a, b) => a.pos - b.pos).map((r) => r.id);
+  for (const r of all.filter((r2) => r2.pos == null).sort((a, b) => cmpName(names.get(a.id), names.get(b.id)))) {
+    let at = 0;
+    order.forEach((id, i) => {
+      if (cmpName(names.get(id), names.get(r.id)) < 0) at = i + 1;
+    });
+    order.splice(at, 0, r.id);
+  }
+  const scenes = /* @__PURE__ */ new Map();
+  for (const id of order) {
+    const all2 = [id, ...[...home].filter(([, h]) => h.cut === id && h.label === "").map(([x]) => x)].map(sceneOf).filter((s2) => s2 != null);
+    const s = all2.find((x) => x.set) ?? all2[0];
+    scenes.set(id, { no: s?.no ?? "", name: s?.name ?? null });
+  }
+  return { main: order, home, detached, series, names, byKey, scenes };
+}
+function resolveCut(db, name, map2 = cutMap(db)) {
+  const id = name.trim();
+  const same3 = map2.home.get(id);
+  if (same3?.label === "") return same3.cut;
+  if (map2.names.has(id)) return id;
+  const n = parseCutName(id);
+  if (!n || n.rest || n.series !== "" && n.series !== map2.series) return id;
+  const cut = find(map2.byKey, map2.names, n);
+  const scene = cut && map2.scenes.get(cut)?.no;
+  return cut && !(n.scene && scene && scene !== String(n.scene)) ? cut : id;
+}
+function refreshHomes(db) {
+  const map2 = cutMap(db);
+  db.exec("CREATE TEMP TABLE IF NOT EXISTS cut_home (id TEXT PRIMARY KEY, cut TEXT NOT NULL)");
+  db.exec("DELETE FROM temp.cut_home");
+  const ins = db.prepare("INSERT INTO temp.cut_home (id, cut) VALUES (?, ?)");
+  for (const [id, h] of map2.home) ins.run(id, h.cut);
+  return map2;
+}
+
 // packages/server/src/mcp.ts
 import fs8 from "node:fs";
 import path9 from "node:path";
@@ -36802,6 +36944,26 @@ CREATE TABLE IF NOT EXISTS annotation (
 CREATE INDEX IF NOT EXISTS annotation_asset ON annotation(asset_id, created_at);
 
 -- Which cut a run is shown in when that differs from run.cut (run.cut itself is never changed).
+-- A record name shown inside a cut (home) or kept out of the video (home NULL), set by hand; wins over the name rule.
+CREATE TABLE IF NOT EXISTS cut_link (
+  id         TEXT PRIMARY KEY,
+  home       TEXT,
+  created_at TEXT NOT NULL
+);
+
+-- Scene names (\uC52C); which scene a cut is in sits on the cut (cut.scene).
+CREATE TABLE IF NOT EXISTS scene (
+  no   TEXT PRIMARY KEY,
+  name TEXT
+);
+
+-- Where a record node (by its key) was dragged on the canvas.
+CREATE TABLE IF NOT EXISTS node_place (
+  key TEXT PRIMARY KEY,
+  ax  REAL NOT NULL,
+  ay  REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS conti (
   cut        TEXT PRIMARY KEY,
   dialogue   TEXT,
@@ -36851,6 +37013,7 @@ function migrate(db) {
     db.exec("ALTER TABLE cut ADD COLUMN removed_at TEXT");
   }
   if (!cols("cut").includes("blocked_at")) db.exec("ALTER TABLE cut ADD COLUMN blocked_at TEXT");
+  if (!cols("cut").includes("scene")) db.exec("ALTER TABLE cut ADD COLUMN scene TEXT");
   if (!cols("ref_group").includes("ax")) {
     db.exec("ALTER TABLE ref_group ADD COLUMN ax REAL");
     db.exec("ALTER TABLE ref_group ADD COLUMN ay REAL");
@@ -37319,6 +37482,7 @@ async function ingestSidecar(cfg, db, raw, sidecarName) {
       } else rows.push({ asset: resolveInput(ctx, inp, i), role: inp.role, mention: inp.name ?? null, group_id: null });
     }
     const outDepth = rows.reduce((m, r2) => Math.max(m, r2.asset.depth), 0) + 1;
+    if (s.cut) s.cut = resolveCut(db, s.cut);
     if (s.cut) db.prepare("INSERT OR IGNORE INTO cut (id, created_at) VALUES (?, ?)").run(s.cut, now());
     const seed = s.settings?.seed;
     const r = db.prepare(
@@ -37519,11 +37683,13 @@ function assetView(a, producedBy) {
     producedTake: p ? { cut: p.cut, take_no: p.take_no, shown_in: p.shown_in } : null
   };
 }
-var EFF = "COALESCE((SELECT ra.cut FROM run_assign ra WHERE ra.run_id = r.id), r.cut)";
+var PUT = "COALESCE((SELECT ra.cut FROM run_assign ra WHERE ra.run_id = r.id), r.cut)";
+var EFF = `COALESCE((SELECT h.cut FROM temp.cut_home h WHERE h.id = ${PUT}), ${PUT})`;
 function listRuns(db, f = {}) {
   const where = [];
   const args = [];
   if (f.cut) {
+    refreshHomes(db);
     where.push(`${EFF} = ?`);
     args.push(f.cut);
   }
@@ -37604,18 +37770,43 @@ function listPins(db, opts = {}) {
 function naturalCompare(a, b) {
   return a.localeCompare(b, void 0, { numeric: true, sensitivity: "base" });
 }
-function cutOrder(a, b) {
-  if (a.pos != null && b.pos != null) return a.pos - b.pos || naturalCompare(a.id, b.id);
-  if (a.pos != null) return -1;
-  if (b.pos != null) return 1;
-  return naturalCompare(a.id, b.id);
-}
-var isVideoCut = (id) => /^cut_?\d+[a-z]*$/i.test(id);
 function videoOrder(db) {
-  const rows = db.prepare("SELECT id, pos FROM cut WHERE removed_at IS NULL").all().filter((c) => isVideoCut(c.id)).sort(cutOrder);
+  const out = new Set(db.prepare("SELECT id FROM cut WHERE removed_at IS NOT NULL").all().map((c) => c.id));
+  const ids = cutMap(db).main.filter((id) => !out.has(id));
   const set2 = db.prepare("UPDATE cut SET pos = ? WHERE id = ?");
-  rows.forEach((c, i) => set2.run((i + 1) * 10, c.id));
-  return rows.map((c) => c.id);
+  ids.forEach((id, i) => set2.run((i + 1) * 10, id));
+  return ids;
+}
+function setScene(db, cuts, scene, name) {
+  const map2 = cutMap(db);
+  const ids = cuts.map((c) => resolveCut(db, c, map2));
+  for (const [i, id] of ids.entries()) if (!map2.main.includes(id)) throw new ValidationError(`no cut ${cuts[i]} in the video`);
+  const no = scene == null ? null : sceneNo(scene);
+  if (no && no.length > 12) throw new ValidationError("scene number is too long");
+  db.exec("BEGIN");
+  try {
+    const set2 = db.prepare("UPDATE cut SET scene = ? WHERE id = ?");
+    for (const id of ids) set2.run(no, id);
+    if (name !== void 0 && no) db.prepare("INSERT INTO scene (no, name) VALUES (?, ?) ON CONFLICT (no) DO UPDATE SET name = excluded.name").run(no, name?.trim() ?? "");
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+  return { cuts: ids, scene: no };
+}
+function linkRecord(db, record2, to) {
+  if (!db.prepare("SELECT 1 FROM cut WHERE id = ?").get(record2)) throw new ValidationError(`no record ${record2}`);
+  if (to === "auto") return void db.prepare("DELETE FROM cut_link WHERE id = ?").run(record2);
+  let home = null;
+  if (to.cut != null) {
+    const map2 = cutMap(db);
+    home = resolveCut(db, to.cut, map2);
+    home = map2.home.get(home)?.cut ?? home;
+    if (!map2.main.includes(home)) throw new ValidationError(`no cut ${to.cut} in the video`);
+    if (home === record2) throw new ValidationError("a cut cannot be attached to itself");
+  }
+  db.prepare("INSERT INTO cut_link (id, home, created_at) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET home = excluded.home").run(record2, home, now());
 }
 function insertCut(db, after, title) {
   db.exec("BEGIN");
@@ -37623,13 +37814,14 @@ function insertCut(db, after, title) {
     const order = videoOrder(db);
     const i = after == null ? -1 : order.indexOf(after);
     if (after != null && i < 0) throw new ValidationError(`no cut ${after} in the video`);
-    const base = (after ?? order[0]?.replace(/\d+[a-z]*$/i, (d) => "0".repeat(d.replace(/[a-z]+$/i, "").length)) ?? "cut_000").replace(/[a-z]+$/i, "");
+    const base = (after ?? order[0]?.replace(/\d+[\s_.-]?[a-z]*$/i, (d) => "0".repeat(/^\d+/.exec(d)[0].length)) ?? "cut_000").replace(/[\s_.-]?[a-z]+$/i, "");
     const taken = new Set(db.prepare("SELECT id FROM cut").all().map((c) => c.id.toLowerCase()));
     let id = "";
-    for (let n = 0; !id || taken.has(id.toLowerCase()); n++) id = base + letters(n);
+    for (let n = 0; !id || /\dv$/.test(id) || taken.has(id.toLowerCase()); n++) id = base + letters(n);
     const prev = i < 0 ? 0 : (i + 1) * 10;
     const next = i + 1 < order.length ? (i + 2) * 10 : prev + 20;
-    db.prepare("INSERT INTO cut (id, title, created_at, pos) VALUES (?, ?, ?, ?)").run(id, title ?? null, (/* @__PURE__ */ new Date()).toISOString(), (prev + next) / 2);
+    const scene = cutMap(db).scenes.get(after ?? order[0] ?? "")?.no || null;
+    db.prepare("INSERT INTO cut (id, title, created_at, pos, scene) VALUES (?, ?, ?, ?, ?)").run(id, title ?? null, (/* @__PURE__ */ new Date()).toISOString(), (prev + next) / 2, scene);
     db.exec("COMMIT");
     return id;
   } catch (e) {
@@ -37680,8 +37872,36 @@ function removeCut(db, cut, removed = true) {
   if (!Number(r.changes)) throw new ValidationError(`no cut ${cut}`);
   if (!removed) videoOrder(db);
 }
+function currentPins(db, map2) {
+  const best = /* @__PURE__ */ new Map();
+  for (const p of listPins(db)) {
+    const home = map2.home.get(p.cut)?.cut ?? p.cut;
+    const k = `${home}|${p.stage}`;
+    const b = best.get(k);
+    if (!b || p.pinned_at > b.pinned_at) best.set(k, { ...p, home });
+  }
+  return [...best.values()];
+}
+function findTake(db, cut, takeNo) {
+  const exact = getTake(db, cut.trim(), takeNo);
+  if (exact) return exact;
+  const id = resolveCut(db, cut);
+  const hits = listTakes(db, id).filter((t) => t.take_no === takeNo);
+  const own2 = hits.filter((t) => t.group?.record == null);
+  const pick2 = own2.length === 1 ? own2 : hits;
+  if (!pick2.length) throw new Error(`no take ${takeNo} in cut ${cut}`);
+  if (pick2.length > 1) throw new Error(`several takes ${takeNo} in ${cut}; say which: ${pick2.map((t) => `${t.cut} take ${t.take_no}`).join(", ")}`);
+  return pick2[0];
+}
 function takesFromRuns(db, cut, runs) {
-  const pins = listPins(db);
+  const map2 = cutMap(db);
+  const pins = currentPins(db, map2);
+  const rowid = db.prepare("SELECT rowid AS n FROM cut WHERE id = ?");
+  const recordBox = (name) => {
+    const h = map2.home.get(name);
+    if (!h?.label) return null;
+    return { id: -rowid.get(name).n, label: h.label, color: null, collapsed: false, record: name };
+  };
   const assign = db.prepare("SELECT cut, reason, confidence FROM run_assign WHERE run_id = ?");
   const grp = db.prepare(
     "SELECT g.id, g.label, g.color, g.collapsed FROM take_group_member m JOIN take_group g ON g.id = m.group_id WHERE m.run_id = ? AND m.idx = ?"
@@ -37690,6 +37910,8 @@ function takesFromRuns(db, cut, runs) {
   for (const r of runs) {
     const own2 = r.cut ?? cut;
     const a = assign.get(r.id);
+    const put = a?.cut ?? own2;
+    const shown = map2.home.get(put)?.cut ?? put;
     for (const o of r.outputs) {
       if (o.take_no == null) continue;
       const { index, take_no, ...asset } = o;
@@ -37716,10 +37938,10 @@ function takesFromRuns(db, cut, runs) {
         asset,
         inputs: r.inputs,
         groups: r.groups,
-        fixedFor: pins.filter((p) => p.cut === own2 && p.asset_id === asset.id).map((p) => p.stage),
+        fixedFor: pins.filter((p) => p.home === shown && p.asset_id === asset.id).map((p) => p.stage),
         annotations: listAnnotations(db, asset.id),
-        origin: a && own2 !== cut ? { cut: own2, reason: a.reason, confidence: a.confidence } : null,
-        group: g ? { id: g.id, label: g.label, color: g.color, collapsed: !!g.collapsed } : null
+        origin: own2 !== cut ? { cut: own2, reason: a?.reason ?? null, confidence: a?.confidence ?? null } : null,
+        group: g ? { id: g.id, label: g.label, color: g.color, collapsed: !!g.collapsed } : recordBox(put)
       });
     }
   }
@@ -37762,7 +37984,18 @@ function takeNoOf(db, cut, assetId) {
   ).get(cut, assetId);
   return r.n;
 }
+function coverOf(db, cut, fixed) {
+  const f = fixed.final ?? fixed.video ?? Object.values(fixed).sort((a, b) => a.pinned_at < b.pinned_at ? 1 : -1)[0];
+  if (f) return { cut: f.cut, take_no: f.take_no, asset_id: f.asset_id, kind: f.kind ?? "image", width: f.width, height: f.height, fixed: true };
+  const r = db.prepare(
+    `SELECT r.cut, ro.take_no, a.id, a.kind, a.width, a.height FROM run_output ro JOIN run r ON r.id = ro.run_id JOIN asset a ON a.id = ro.asset_id
+       WHERE ${EFF} = ? ORDER BY COALESCE(r.started_at, r.created_at) DESC, r.id DESC, ro.idx DESC LIMIT 1`
+  ).get(cut);
+  return r ? { cut: r.cut, take_no: r.take_no, asset_id: r.id, kind: r.kind, width: r.width, height: r.height, fixed: false } : null;
+}
 function listCuts(db) {
+  const map2 = refreshHomes(db);
+  const at = new Map(map2.main.map((id, i) => [id, i]));
   const cuts = db.prepare(
     `SELECT c.id, c.title, c.created_at, c.pos, c.removed_at, c.blocked_at,
               (SELECT COUNT(*) FROM run_output ro JOIN run r ON r.id = ro.run_id WHERE ${EFF} = c.id) AS takes,
@@ -37772,15 +38005,24 @@ function listCuts(db) {
               (SELECT COUNT(*) FROM pin p WHERE p.cut = c.id) AS pinned
        FROM cut c`
   ).all();
-  const pins = listPins(db);
-  return cuts.filter((c) => !(c.recorded > 0 && c.attempts === 0 && c.pinned === 0)).map(({ recorded: _r, pinned: _p, removed_at, blocked_at, ...c }) => ({ ...c, removed: removed_at != null, blocked: blocked_at != null })).sort(cutOrder).map((c) => {
+  const pins = currentPins(db, map2);
+  const sceneNames = /* @__PURE__ */ new Map();
+  for (const s of map2.scenes.values()) if (s.name && !sceneNames.has(s.no)) sceneNames.set(s.no, s.name);
+  for (const s of db.prepare("SELECT no, name FROM scene").all()) sceneNames.set(s.no, s.name ?? "");
+  const sceneOf = (cut) => {
+    const no = map2.scenes.get(cut)?.no;
+    return no ? { no, name: sceneNames.get(no) || null } : null;
+  };
+  const aliases = (cut) => [...map2.home].filter(([, h]) => h.cut === cut && h.label === "").map(([id]) => id);
+  return cuts.filter((c) => !map2.home.has(c.id)).filter((c) => !(c.recorded > 0 && c.attempts === 0 && c.pinned === 0)).map(({ recorded: _r, pinned: _p, removed_at, blocked_at, ...c }) => ({ ...c, removed: removed_at != null, blocked: blocked_at != null })).sort((a, b) => (at.get(a.id) ?? Infinity) - (at.get(b.id) ?? Infinity) || naturalCompare(a.id, b.id)).map((c) => {
     const fixed = {};
     let latest = null;
-    for (const p of pins.filter((p2) => p2.cut === c.id)) {
+    for (const p of pins.filter((p2) => p2.home === c.id)) {
       const a = getAsset2(db, p.asset_id);
       const f = {
+        cut: p.cut,
         stage: p.stage,
-        take_no: takeNoOf(db, c.id, p.asset_id),
+        take_no: takeNoOf(db, p.cut, p.asset_id),
         asset_id: p.asset_id,
         pinned_at: p.pinned_at,
         reason: p.reason,
@@ -37792,7 +38034,19 @@ function listCuts(db) {
       fixed[p.stage] = f;
       if (!latest || f.pinned_at > latest.pinned_at) latest = f;
     }
-    return { ...c, fixed, fixedTake: latest, conti: getConti(db, c.id), ...cutDuration(db, c.id, fixed.video?.asset_id ?? null) };
+    const main = at.has(c.id);
+    return {
+      ...c,
+      label: main ? cutNameLabel(map2.names.get(c.id)) : c.id,
+      main,
+      scene: main ? sceneOf(c.id) : null,
+      records: [...map2.home].filter(([, h]) => h.cut === c.id).map(([id]) => id),
+      cover: coverOf(db, c.id, fixed),
+      fixed,
+      fixedTake: latest,
+      conti: getConti(db, c.id) ?? aliases(c.id).map((id) => getConti(db, id)).find(Boolean) ?? null,
+      ...cutDuration(db, c.id, fixed.video?.asset_id ?? null)
+    };
   }).map((c, i, all) => {
     const start_sec = all.slice(0, i).reduce((s, x) => s + (x.duration_sec ?? 0), 0);
     return { ...c, start_sec: Math.round(start_sec * 1e3) / 1e3 };
@@ -37828,7 +38082,8 @@ function setFixed(db, cut, takeNo, opts = {}) {
   if (!t) throw new Error(`no take ${takeNo} in cut ${cut}`);
   const stage = opts.stage ?? t.stage;
   if (!stage) throw new Error("this take has no stage; pass stage explicitly");
-  return addPin(db, { cut, stage, asset_id: t.asset.id, reason: opts.reason });
+  const put = db.prepare("SELECT cut FROM run_assign WHERE run_id = ?").get(t.run_id);
+  return addPin(db, { cut: put?.cut ?? cut, stage, asset_id: t.asset.id, reason: opts.reason });
 }
 function annotationView(r) {
   return { ...r, strokes: r.strokes ? JSON.parse(r.strokes) : null };
@@ -37890,8 +38145,16 @@ function assetSources(db, assetId, producedBy = producedByMap(db), depth = 4, se
   }));
 }
 function groupView(db, g, usage = groupUsage(db), producedBy = producedByMap(db)) {
+  const cover = db.prepare(
+    `SELECT a.id, (SELECT MAX(p.pinned_at) FROM pin p WHERE p.asset_id = a.id
+                       AND p.id = (SELECT p2.id FROM pin p2 WHERE p2.cut = p.cut AND p2.stage = p.stage ORDER BY p2.pinned_at DESC, p2.id DESC LIMIT 1)) AS pinned
+       FROM ref_group_member m JOIN asset a ON a.id = m.asset_id WHERE m.group_id = ?
+       ORDER BY pinned IS NULL, pinned DESC, a.created_at DESC, a.id DESC LIMIT 1`
+  ).get(g.id);
   return {
     ...g,
+    cover_id: cover?.id ?? null,
+    cover_fixed: cover?.pinned != null,
     members: groupMembers(db, g.id).map((m) => ({ ...assetView(m, producedBy), order: m.ord, label: m.label, sources: assetSources(db, m.id, producedBy) })),
     runs: usage.get(g.id) ?? 0
   };
@@ -38166,6 +38429,14 @@ function takeSummary(t) {
 var projectArg = external_exports.string().optional().describe("shotlog project: a registered name (see list_projects) or its folder. Omit only in a folder where shotlog is set up.");
 var OPT_IN = "Use only when the current project's instructions (or the user) name a shotlog project, and pass that name as `project`; otherwise do not call. ";
 var server = new McpServer({ name: "shotlog", version: "0.0.1" });
+function cutHint(asked, cut, map2, isNew) {
+  const said = asked !== cut ? `"${asked}" was recorded as ${cut}. ` : "";
+  const home = map2.home.get(cut);
+  if (home)
+    return `${said}${cut} is not a cut of its own: it shows inside ${home.cut}${home.label ? ` in a box "${home.label}"` : ""}. Next time use cut: "${home.cut}"${home.label ? `, tag: "${home.label}"` : ""}.`;
+  if (map2.main.includes(cut)) return isNew ? `${said}${cut} is a new cut of the video. If you meant an existing one: ${map2.main.slice(0, 60).join(", ")}.` : said || null;
+  return `${said}No cut of this video matches "${cut}", so it shows as a node beside the timeline. Fine for a thumbnail or costume; if it belongs to a cut, use attach_record and next time cut: "cut_NNN" + tag.`;
+}
 server.registerTool(
   "log_run",
   {
@@ -38175,7 +38446,10 @@ server.registerTool(
       provider: external_exports.enum(PROVIDERS),
       model: external_exports.string().optional(),
       job_id: external_exports.string().optional().describe("Provider job id; the same provider + job_id is only logged once"),
-      cut: external_exports.string().optional(),
+      cut: external_exports.string().optional().describe(
+        'The cut it is for: cut_NNN (cut_002); a sub-cut adds a letter (cut_002a); with a scene, s01_c003 also works (or use set_scene). Only the cut goes here: put a variant or purpose in `tag` (cut cut_002 + tag "air", not cut_002_air). Unsure which cut \u2192 call list_cuts first and reuse an existing one. Not for one cut (thumbnail, costume, logo) \u2192 a short name without a cut number (thumb_v3).'
+      ),
+      tag: external_exports.string().optional().describe(`Variant or purpose within the cut ("air", "\uC190 \uC218\uC815"): the takes go in a box with this label in the cut's history`),
       stage: external_exports.enum(STAGES).optional(),
       prompt: external_exports.string().optional(),
       negative: external_exports.string().optional(),
@@ -38199,13 +38473,27 @@ server.registerTool(
       created_by: external_exports.string().optional()
     }
   },
-  wrap(async ({ project: p, ...sidecar }) => {
+  wrap(async ({ project: p, tag, ...sidecar }) => {
     const { cfg, db } = project(p);
+    const asked = sidecar.cut;
+    const known = asked ? cutMap(db).names : null;
+    if (asked) sidecar.cut = resolveCut(db, asked);
     const slug = `${sidecar.provider}_${(sidecar.job_id ?? "run").replace(/[^\w.-]+/g, "_")}`;
     const r = await writeAndIngest(cfg, db, { ...sidecar, created_by: sidecar.created_by ?? "claude" }, `${slug}.json`);
     if (!r.ok) throw new Error(r.error);
-    const takes = sidecar.cut ? listTakes(db, sidecar.cut).filter((t) => t.run_id === r.runId).map((t) => t.take_no) : [];
-    return { run_id: r.runId, duplicate: r.duplicate, cut: sidecar.cut ?? null, takes };
+    const cut = sidecar.cut;
+    if (!cut) return { run_id: r.runId, duplicate: r.duplicate, cut: null, takes: [], hint: "No cut given: this shows nowhere on the timeline. If it is for a cut, log with cut: cut_NNN." };
+    const map2 = cutMap(db);
+    const home = map2.home.get(cut);
+    const mine = listTakes(db, home?.cut ?? cut).filter((t) => t.run_id === r.runId);
+    if (tag?.trim() && mine.length && !r.duplicate) {
+      const box = listTakeGroups(db, home?.cut ?? cut).find((g) => g.label === tag.trim());
+      const ts = mine.map((t) => ({ cut: t.cut, take_no: t.take_no }));
+      if (box) setTakeGroup(db, ts, box.id);
+      else createTakeGroup(db, { cut: home?.cut ?? cut, label: tag, created_by: "claude", takes: ts });
+    }
+    const hint = cutHint(asked, cut, map2, !known.has(cut));
+    return { run_id: r.runId, duplicate: r.duplicate, cut, takes: mine.map((t) => t.take_no), ...hint ? { hint } : {} };
   })
 );
 server.registerTool(
@@ -38219,7 +38507,10 @@ server.registerTool(
     description: OPT_IN + "List the takes of one cut (take 1 first) with model, prompt, depth, notes and fixed status.",
     inputSchema: { project: projectArg, cut: external_exports.string() }
   },
-  wrap(({ project: p, cut }) => listTakes(project(p).db, cut).map(takeSummary))
+  wrap(({ project: p, cut }) => {
+    const { db } = project(p);
+    return listTakes(db, resolveCut(db, cut)).map(takeSummary);
+  })
 );
 var takeRef = external_exports.object({ cut: external_exports.string().describe("The cut the take was recorded under"), take: external_exports.number().int().positive() });
 server.registerTool(
@@ -38239,7 +38530,7 @@ server.registerTool(
   },
   wrap(({ project: p, action, id, cut, label, color, collapsed, takes }) => {
     const { db } = project(p);
-    const ts = (takes ?? []).map((t) => ({ cut: t.cut, take_no: t.take }));
+    const ts = (takes ?? []).map((t) => findTake(db, t.cut, t.take)).map((t) => ({ cut: t.cut, take_no: t.take_no }));
     const need = (v, n) => {
       if (v === void 0) throw new Error(`${n} is required for ${action}`);
       return v;
@@ -38248,7 +38539,7 @@ server.registerTool(
       case "list":
         return listTakeGroups(db, cut);
       case "create":
-        return createTakeGroup(db, { cut: need(cut, "cut"), label: need(label, "label"), color, created_by: "claude", takes: ts });
+        return createTakeGroup(db, { cut: resolveCut(db, need(cut, "cut")), label: need(label, "label"), color, created_by: "claude", takes: ts });
       case "update":
         return updateTakeGroup(db, need(id, "id"), { label, color, collapsed });
       case "add":
@@ -38274,10 +38565,9 @@ server.registerTool(
   },
   wrap(({ project: p, take, to_cut, reason, confidence }) => {
     const { db } = project(p);
-    const t = getTake(db, take.cut, take.take);
-    if (!t) throw new Error(`no take ${take.take} in ${take.cut}`);
-    assignRun(db, t.run_id, to_cut ?? null, reason, confidence);
-    return { run_id: t.run_id, recorded_as: take.cut, shown_in: to_cut ?? take.cut };
+    const t = findTake(db, take.cut, take.take);
+    assignRun(db, t.run_id, to_cut ? resolveCut(db, to_cut) : null, reason, confidence);
+    return { run_id: t.run_id, recorded_as: t.cut, shown_in: to_cut ?? t.cut };
   })
 );
 server.registerTool(
@@ -38288,8 +38578,7 @@ server.registerTool(
   },
   wrap(({ project: p, cut, take }) => {
     const { cfg, db } = project(p);
-    const t = getTake(db, cut, take);
-    if (!t) throw new Error(`no take ${take} in cut ${cut}`);
+    const t = findTake(db, cut, take);
     return { ...t, absolute_path: t.asset.path ? path9.join(cfg.project, t.asset.path) : null };
   })
 );
@@ -38313,8 +38602,7 @@ server.registerTool(
     let assetId = asset_id;
     if (assetId == null) {
       if (!cut || take == null) throw new Error("give cut + take, or asset_id");
-      const t = getTake(db, cut, take);
-      if (!t) throw new Error(`no take ${take} in cut ${cut}`);
+      const t = findTake(db, cut, take);
       assetId = t.asset.id;
     } else if (!getAsset2(db, assetId)) throw new Error(`unknown asset ${assetId}`);
     return addAnnotation(db, { asset_id: assetId, kind: strokes ? "markup" : "note", text, strokes, time_sec, author: author ?? "claude" });
@@ -38332,7 +38620,11 @@ server.registerTool(
       reason: external_exports.string().optional()
     }
   },
-  wrap(({ project: p, cut, take, stage, reason }) => setFixed(project(p).db, cut, take, { stage, reason }))
+  wrap(({ project: p, cut, take, stage, reason }) => {
+    const { db } = project(p);
+    const t = findTake(db, cut, take);
+    return setFixed(db, t.cut, t.take_no, { stage, reason });
+  })
 );
 server.registerTool(
   "check_inputs",
@@ -38410,9 +38702,40 @@ server.registerTool(
   })
 );
 server.registerTool(
+  "set_scene",
+  {
+    description: OPT_IN + `Put cuts in a scene (\uC52C), shown in the S column of the \uCF58\uD2F0 table and above the timeline, when the user says which scene they are in. Also renames a scene. By itself a cut's scene is read from its name (s1c01) or a "#1 \uC7A5\uC18C" heading in its storyboard note; what is set here wins. Cut names do not change.`,
+    inputSchema: {
+      project: projectArg,
+      cuts: external_exports.array(external_exports.string()).min(1).describe("Cuts to put in the scene"),
+      scene: external_exports.string().nullable().describe('Scene number, e.g. "1" or "1A"; "" = no scene; null = back to automatic'),
+      name: external_exports.string().optional().describe("Scene name, e.g. \uACF5\uC5F0\uC7A5; omit to leave it")
+    }
+  },
+  wrap(({ project: p, cuts, scene, name }) => setScene(project(p).db, cuts, scene, name))
+);
+server.registerTool(
+  "attach_record",
+  {
+    description: OPT_IN + 'Where a record name shows in the viewer, when the name rule got it wrong or the user says so. By rule, a name with a cut number is that cut (c01, exit_c01, shot01), a longer name after the number shows inside the cut (exit_c02_air \u2192 box "air" in cut_002), and a name without a number is a node beside the timeline. attach: show `record` inside `cut`. detach: keep it out of the video, as a node. auto: back to the rule. Nothing is renamed or deleted.',
+    inputSchema: {
+      project: projectArg,
+      action: external_exports.enum(["attach", "detach", "auto"]),
+      record: external_exports.string().describe("The name it was recorded under, e.g. exit_runup"),
+      cut: external_exports.string().optional().describe("attach: the cut, e.g. cut_002")
+    }
+  },
+  wrap(({ project: p, action, record: record2, cut }) => {
+    const { db } = project(p);
+    if (action === "attach" && !cut) throw new Error("cut is required");
+    linkRecord(db, record2, action === "auto" ? "auto" : { cut: action === "attach" ? cut : null });
+    return { ok: true, record: record2, shown_in: cutMap(db).home.get(record2)?.cut ?? null };
+  })
+);
+server.registerTool(
   "edit_cut",
   {
-    description: OPT_IN + "Change the video's list of cuts, only when the user asks. insert: a new empty cut after `after` (omit for before the first cut); it is named after the cut before it with a letter (cut_003 \u2192 cut_003a) so existing cut names and their records never change. move: put `cut` right after `after`. remove / restore: take a cut out of the video or put it back (its takes and files stay; it shows under \uD0C0\uC784\uB77C\uC778 \uBC16 \uAE30\uB85D). block / unblock: \uC77C\uB2E8 \uC548 \uC500 \u2014 the cut keeps its place, dimmed, and is left out of the video's length.",
+    description: OPT_IN + "Change the video's list of cuts, only when the user asks. insert: a new empty cut after `after` (omit for before the first cut); it is named after the cut before it with a letter (cut_003 \u2192 cut_003a) so existing cut names and their records never change. move: put `cut` right after `after`. remove / restore: take a cut out of the video or put it back (its takes and files stay; it shows under \uBE80 \uCEF7). block / unblock: \uC77C\uB2E8 \uC548 \uC500 \u2014 the cut keeps its place, dimmed, and is left out of the video's length.",
     inputSchema: {
       project: projectArg,
       action: external_exports.enum(["insert", "move", "remove", "restore", "block", "unblock"]),
@@ -38423,6 +38746,8 @@ server.registerTool(
   },
   wrap(async ({ project: p, action, cut, after, title }) => {
     const { db } = project(p);
+    after = after && resolveCut(db, after);
+    cut = cut && resolveCut(db, cut);
     if (action === "insert") return { inserted: insertCut(db, after ?? null, title) };
     if (!cut) throw new Error("cut is required");
     if (action === "move") moveCut(db, cut, after ?? null);
@@ -38444,6 +38769,7 @@ server.registerTool(
   },
   wrap(async ({ project: p, cut, dialogue, note }) => {
     const { db } = project(p);
+    cut = resolveCut(db, cut);
     return { cut, conti: setConti(db, cut, { dialogue, note }) };
   })
 );

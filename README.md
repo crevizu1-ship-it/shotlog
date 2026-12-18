@@ -156,6 +156,10 @@ npm run dev:web                            # Vite 개발 서버 (/api 는 7420�
 | GET | `/api/assets/:id/annotations` | 주석 목록 |
 | POST | `/api/assets/:id/annotations` | 주석 추가 `{ "kind": "note"\|"markup", "text", "strokes", "time_sec", "author" }` |
 | DELETE | `/api/annotations/:id` | 주석 삭제 |
+| GET | `/api/records` | 컷이 아닌 기록 노드 (표지, 테이크 수, 위치) |
+| POST | `/api/records/link` | 기록을 컷에 붙이기·떼기 `{ "records": [...], "action": "attach"\|"detach"\|"auto", "cut"? }` |
+| POST | `/api/records/place` | 노드 위치 `{ "key", "ax", "ay" }` |
+| POST | `/api/scenes` | 컷의 씬 `{ "cuts": [...], "scene": "1"\|""\|null, "name"? }` |
 | GET | `/api/groups` | 레퍼런스 묶음 목록 (멤버, 사용한 실행 수, 박스 위치) |
 | POST | `/api/groups` | 묶음 만들기 `{ "name", "kind", "x", "y", "w", "h" }` |
 | GET | `/api/groups/:idOrName` | 묶음 하나 |
@@ -177,7 +181,7 @@ npm run dev:web                            # Vite 개발 서버 (/api 는 7420�
 
 | 도구 | 설명 |
 | --- | --- |
-| `log_run` | 생성 하나 기록 (사이드카 작성 후 바로 수집). 결과가 컷의 새 테이크가 됨 |
+| `log_run` | 생성 하나 기록 (사이드카 작성 후 바로 수집). 결과가 컷의 새 테이크가 됨. `cut`에는 컷 번호만, 변형·용도는 `tag`에 |
 | `list_cuts` | 컷 목록 + 확정 테이크 |
 | `list_takes(cut)` | 컷의 테이크 요약 (모델, 프롬프트, depth, 비고, 확정 여부) |
 | `get_take(cut, take)` | 테이크 상세 |
@@ -188,9 +192,27 @@ npm run dev:web                            # Vite 개발 서버 (/api 는 7420�
 | `link_sources(file, sources, action?)` | 파일(예: 캐릭터 시트)을 어떤 파일들로 만들었는지 기록·삭제. 화면에서 그 파일 왼쪽에 재료로 보임 |
 | `edit_cut(action, cut?, after?)` | 영상의 컷 넣기(`cut_003` 다음이면 `cut_003a`)·옮기기·빼기·되살리기·일단 안 씀. 컷 이름은 바뀌지 않고 테이크·파일은 지우지 않음 |
 | `set_conti(cut, dialogue?, note?)` | 콘티 표의 대사·설명과 비고 쓰기 |
+| `set_scene(cuts, scene, name?)` | 컷들을 씬에 넣기·씬 이름 바꾸기. `""`는 씬 없음, `null`은 자동으로 되돌리기 |
+| `attach_record(action, record, cut?)` | 다른 이름으로 기록된 것을 컷에 붙이기(attach)·떼기(detach)·자동 규칙으로 되돌리기(auto) |
 | `check_inputs(paths)` | 생성 전에 입력 파일의 depth 확인, 재투입 경고 |
 
 웹 뷰어(`packages/web`)는 지금은 API 확인용 임시 목록입니다. 타임라인·콘티북 캔버스 UI는 설계 확정 후 구현합니다.
+
+### 컷 이름 규칙
+
+**`cut`에는 컷 번호만, 변형·용도는 `tag`에.** 컷 번호가 있으면 영상의 컷이 되고, 없으면 타임라인 옆 노드가 됩니다.
+
+| 쓴 이름 | 결과 |
+| --- | --- |
+| `cut_002`, `cut2`, `C02`, `shot02`, `컷2`, `exit_c02` | 컷 2 (대소문자, 앞의 프로젝트 이름, 구분 기호는 상관없음) |
+| `c02a` | 서브컷 2a (영상에 따로 들어가는 컷) |
+| `c02_air` | 컷 2 히스토리 안의 상자 "air" |
+| `s1c02`, `s01_c002` | 씬 1의 컷 2 (컷 번호는 영상 전체에서 이어짐) |
+| `thumb_v3`, `costume` | 컷이 아님: 타임라인 옆 노드 |
+
+화면에서 노드를 컷 위로 끌거나 "컷에 붙이기"를 누르면 컷에 들어가고, 상자의 ⋯ 메뉴에서 뗄 수 있습니다. 손으로 정한 것이 규칙보다 우선합니다.
+씬은 이름(`s1c01`)이나 콘티 비고의 `#1 공연장` 제목에서 읽고, 콘티 표의 씬 칸이나 `set_scene`으로 고칩니다.
+플러그인으로 설치하면 AI가 같은 규칙을 `shotlog-logging` 스킬로 읽습니다.
 
 ## 윈도우에서 바로 쓰기
 

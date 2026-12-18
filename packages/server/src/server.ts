@@ -31,6 +31,11 @@ import {
   setFixed,
   setNote,
   insertCut,
+  setScene,
+  linkRecord,
+  listRecords,
+  placeRecord,
+  resetRecordPlaces,
   moveCut,
   removeCut,
   blockCut,
@@ -247,6 +252,41 @@ export function createServer(hub: Hub) {
       return out ? json(res, 200, out) : json(res, 404, { error: "run not found" });
     }
 
+    // { cuts: [...], scene: "1" | "" | null, name? }
+    if (a === "scenes" && method === "POST") {
+      const body = await readBody(req);
+      const cuts = (Array.isArray(body.cuts) ? body.cuts : []).map(String);
+      if (!cuts.length || body.scene === undefined) throw new HttpError(400, "cuts and scene are required");
+      try {
+        return json(res, 200, setScene(db, cuts, body.scene == null ? null : String(body.scene), body.name === undefined ? undefined : body.name == null ? null : String(body.name)));
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    }
+
+    if (a === "records") {
+      if (method === "GET" && !b) return json(res, 200, listRecords(db));
+      if (method === "POST" && b === "place") {
+        const body = await readBody(req);
+        const num = (v: unknown) => (v == null ? null : Number(v));
+        placeRecord(db, String(body.key ?? ""), num(body.ax), num(body.ay));
+        return json(res, 200, { ok: true });
+      }
+      // { records: [...], action: attach | detach | auto, cut? }
+      if (method === "POST" && b === "link") {
+        const body = await readBody(req);
+        const records = (Array.isArray(body.records) ? body.records : []).map(String);
+        if (!records.length || !["attach", "detach", "auto"].includes(String(body.action))) throw new HttpError(400, "records and action are required");
+        if (body.action === "attach" && !body.cut) throw new HttpError(400, "cut is required");
+        try {
+          for (const r of records) linkRecord(db, r, body.action === "auto" ? "auto" : { cut: body.action === "attach" ? String(body.cut) : null });
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+        return json(res, 200, { ok: true });
+      }
+    }
+
     if (a === "cuts") {
       if (method === "GET" && !b) return json(res, 200, listCuts(db));
       if (method === "POST" && b === "insert") {
@@ -367,7 +407,7 @@ export function createServer(hub: Hub) {
     if (a === "groups") {
       try {
         if (method === "GET" && !b) return json(res, 200, listGroups(db));
-        if (method === "POST" && b === "reset-places") return json(res, 200, { reset: resetGroupPlaces(db) });
+        if (method === "POST" && b === "reset-places") return json(res, 200, { reset: resetGroupPlaces(db) + resetRecordPlaces(db) });
         if ((method === "PATCH" || method === "PUT") && c === "place") {
           const body = await readBody(req);
           const num = (v: unknown) => (v == null ? null : Number(v));

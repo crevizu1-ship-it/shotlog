@@ -1,9 +1,11 @@
-/** "cut01" / "cut1" / "cut_001" -> "cut_001". Names without a number are shown as is. */
+let labels = new Map<string, string>();
+/** The server decides how each cut is shown (exit_c01 -> cut_001); App passes that on here. */
+export function setCutLabels(cuts: { id: string; label: string }[]) {
+  labels = new Map(cuts.map((c) => [c.id, c.label]));
+}
+/** Name to show for a cut; other records keep the name they were recorded under. */
 export function cutLabel(id: string): string {
-  const m = /^(.*?)[_\s-]*(\d+)$/.exec(id);
-  if (!m) return id;
-  const prefix = m[1] || "cut";
-  return `${prefix.replace(/[_\s-]+$/, "")}_${m[2].padStart(3, "0")}`;
+  return labels.get(id) ?? id;
 }
 
 /** Seconds -> "0:07" or "1:02:05". */

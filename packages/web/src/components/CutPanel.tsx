@@ -13,8 +13,10 @@ export type PickMode = "only" | "toggle" | "add" | "clear";
 type Row = { take: Take } | { group: NonNullable<Take["group"]>; takes: Take[] };
 
 /** The takes of one cut in one time-ordered list; related takes sit in labeled boxes placed at their first take. */
-export function CutPanel({ cut, takes, selected, onSelect, onChanged, onJumpGroup, onClose }: {
+export function CutPanel({ cut, title, takes, selected, onSelect, onChanged, onJumpGroup, onClose }: {
   cut: string;
+  /** Several records shown as one list (a node): its name. */
+  title?: string;
   takes: Take[] | undefined;
   selected: Set<string>;
   onSelect: (ts: Take[], mode: PickMode) => void;
@@ -66,7 +68,7 @@ export function CutPanel({ cut, takes, selected, onSelect, onChanged, onJumpGrou
     <section className="cut-panel" aria-label={`${cutLabel(cut)} 테이크 목록`} id={`panel-${cut}`}>
       <header>
         <h2>
-          {cutLabel(cut)} · 테이크 {takes?.length ?? "…"}개
+          {title ?? cutLabel(cut)} · 테이크 {takes?.length ?? "…"}개
         </h2>
         <span className="dim">클릭 = 하나 선택 · Shift = 범위 추가 · Ctrl = 하나씩 더하기/빼기 · 상자 머리를 누르면 접힘</span>
         <div className="spacer" />
@@ -78,7 +80,7 @@ export function CutPanel({ cut, takes, selected, onSelect, onChanged, onJumpGrou
             최신 순
           </button>
         </div>
-        <button
+        {!title && <button
           type="button"
           className="btn ghost"
           disabled={!mine.length}
@@ -92,7 +94,7 @@ export function CutPanel({ cut, takes, selected, onSelect, onChanged, onJumpGrou
           }}
         >
           ＋ 선택한 것 묶기{mine.length ? ` (${mine.length})` : ""}
-        </button>
+        </button>}
         <button type="button" className="btn ghost" onClick={onClose}>
           닫기
         </button>
@@ -121,6 +123,7 @@ function GroupBox({ group, takes, cut, onChanged, row }: {
   const origins = [...new Set(takes.filter((t) => t.cut !== cut).map((t) => t.cut))];
   const toggle = async () => {
     setCollapsed(!collapsed);
+    if (group.record) return; // a box made by the name rule has nothing stored
     await api.updateTakeGroup(group.id, { collapsed: !collapsed });
   };
   return (
@@ -137,7 +140,21 @@ function GroupBox({ group, takes, cut, onChanged, row }: {
         <button type="button" className="box-edit" aria-label="그룹 이름·색 바꾸기" aria-expanded={menu} onClick={() => setMenu(!menu)}>
           ⋯
         </button>
-        {menu && (
+        {menu && group.record && (
+          <div className="box-menu" role="dialog" aria-label="기록 편집">
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={async () => {
+                await api.linkRecords([group.record!], "detach");
+                onChanged();
+              }}
+            >
+              컷에서 떼기
+            </button>
+          </div>
+        )}
+        {menu && !group.record && (
           <div className="box-menu" role="dialog" aria-label="그룹 편집">
             <button
               type="button"
