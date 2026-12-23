@@ -16,9 +16,24 @@ export function usePersisted<T>(key: string, fallback: T): [T, (v: T | ((p: T) =
   });
   useEffect(() => {
     try {
-      localStorage.setItem(own(key), JSON.stringify(v));
+      const s = JSON.stringify(v);
+      if (localStorage.getItem(own(key)) === s) return;
+      localStorage.setItem(own(key), s);
+      // Other places showing the same setting (several open take lists) follow at once.
+      window.dispatchEvent(new CustomEvent("shotlog:pref", { detail: key }));
     } catch {}
   }, [key, v]);
+  useEffect(() => {
+    const on = (e: Event) => {
+      if ((e as CustomEvent<string>).detail !== key) return;
+      try {
+        const s = localStorage.getItem(own(key));
+        if (s != null) setV(JSON.parse(s) as T);
+      } catch {}
+    };
+    window.addEventListener("shotlog:pref", on);
+    return () => window.removeEventListener("shotlog:pref", on);
+  }, [key]);
   return [v, setV];
 }
 

@@ -345,3 +345,6 @@ figure { margin: 0; font-size: 11px; color: #8a909c; display: flex; flex-directi
 .scene-band { position: absolute; top: -28px; height: 20px; }
 .scene-band > button { width: 100%; height: 100%; display: block; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: #2b3550; color: #d7e1f7; border: 0; border-left: 3px solid #6f93e0; border-radius: 3px; padding: 0 8px; font: inherit; font-size: 12px; cursor: pointer; }
 .scene-band > button:hover { background: #36446a; }
+.cut-panel header .seg, .cut-panel header .btn, .cut-panel h2 { white-space: nowrap; flex: none; }
+.cut-panel header > .dim { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+.cut-panel header .seg-group { flex: none; }

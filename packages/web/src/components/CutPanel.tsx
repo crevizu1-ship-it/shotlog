@@ -27,7 +27,12 @@ export function CutPanel({ cut, title, takes, selected, onSelect, onChanged, onJ
   const anchor = useRef<string | null>(null);
   const [order, setOrder] = usePersisted<"old" | "new">("takeOrder", "old");
   const t0 = (t: Take) => Date.parse(t.started_at ?? t.created_at) || 0;
-  const sorted = takes && [...takes].sort((a, b) => (order === "old" ? 1 : -1) * (t0(a) - t0(b) || a.run_id - b.run_id || a.index - b.index));
+  // Show only images or only videos: one choice for every list; take numbers stay as they are.
+  const [kind, setKind] = usePersisted<"all" | "image" | "video">("takeKind", "all");
+  const isVideo = (t: Take) => t.asset.kind === "video";
+  const counts = { all: takes?.length ?? 0, video: takes?.filter(isVideo).length ?? 0, image: takes?.filter((t) => !isVideo(t)).length ?? 0 };
+  const shown = takes?.filter((t) => kind === "all" || (kind === "video") === isVideo(t));
+  const sorted = shown && [...shown].sort((a, b) => (order === "old" ? 1 : -1) * (t0(a) - t0(b) || a.run_id - b.run_id || a.index - b.index));
   const rows: Row[] = [];
   const boxes = new Map<number, Row & { takes: Take[] }>();
   for (const t of sorted ?? []) {
@@ -72,6 +77,13 @@ export function CutPanel({ cut, title, takes, selected, onSelect, onChanged, onJ
         </h2>
         <span className="dim">클릭 = 하나 선택 · Shift = 범위 추가 · Ctrl = 하나씩 더하기/빼기 · 상자 머리를 누르면 접힘</span>
         <div className="spacer" />
+        <div role="group" aria-label="종류" className="seg-group">
+          {(["all", "image", "video"] as const).map((k) => (
+            <button key={k} type="button" className={`seg${kind === k ? " on" : ""}`} aria-pressed={kind === k} onClick={() => setKind(k)}>
+              {k === "all" ? "전체" : k === "image" ? "이미지" : "영상"} {counts[k]}
+            </button>
+          ))}
+        </div>
         <div role="group" aria-label="테이크 정렬" className="seg-group">
           <button type="button" className={`seg${order === "old" ? " on" : ""}`} aria-pressed={order === "old"} onClick={() => setOrder("old")}>
             오래된 순
@@ -101,6 +113,7 @@ export function CutPanel({ cut, title, takes, selected, onSelect, onChanged, onJ
       </header>
       {!takes && <p className="dim">불러오는 중…</p>}
       {takes?.length === 0 && <p className="dim">아직 테이크가 없습니다.</p>}
+      {!!takes?.length && !sorted?.length && <p className="dim">{kind === "video" ? "영상" : "이미지"} 테이크가 없습니다.</p>}
       {rows.map((r) => ("take" in r ? row(r.take) : <GroupBox key={`g${r.group.id}`} group={r.group} takes={r.takes} cut={cut} onChanged={onChanged} row={row} />))}
     </section>
   );
