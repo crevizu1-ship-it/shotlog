@@ -190,7 +190,35 @@ export function App() {
     return () => window.removeEventListener("shotlog:focus-take", onFocus);
   }, [setExpanded, setHistory, setNodesOpen]);
 
-  const toggleCut = (id: string) => setExpanded((e) => (e.includes(id) ? e.filter((x) => x !== id) : [...e, id]));
+  // Opening a cut puts its take list right under it (or its storyboard row in 콘티) and brings that into sight.
+  const toggleCut = (id: string) => {
+    const conti = page === "conti";
+    const list = conti ? history : expanded;
+    const opening = !list.includes(id);
+    (conti ? setHistory : setExpanded)((e) => (e.includes(id) ? e.filter((x) => x !== id) : [...e, id]));
+    if (!opening) return;
+    let tries = 0;
+    const show = () => {
+      const target = conti ? `conti-${id}` : `panel-${id}`;
+      if (!document.getElementById(target)) return void (tries++ < 20 && setTimeout(show, 100));
+      canvas.current?.reveal(target);
+    };
+    setTimeout(show, 60);
+  };
+  // Measured heights of the open take lists, to stack ones that would overlap.
+  const [panelH, setPanelH] = useState<Record<string, number>>({});
+  const panelsBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = panelsBox.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      const next: Record<string, number> = {};
+      for (const c of Array.from(el.children) as HTMLElement[]) if (c.dataset.cut) next[c.dataset.cut] = c.offsetHeight / 1;
+      setPanelH((h) => (Object.keys(next).length === Object.keys(h).length && Object.entries(next).every(([k, v]) => h[k] === v) ? h : next));
+    });
+    for (const c of Array.from(el.children)) ro.observe(c);
+    return () => ro.disconnect();
+  });
   /** Click picks one take (others cleared); Ctrl toggles one; Shift adds a range; "clear" drops the given takes. */
   const select = (ts: Take[], mode: PickMode) =>
     setSelected((m) => {
@@ -226,7 +254,18 @@ export function App() {
     })
     .filter((t): t is Take => !!t)
     .slice(0, 4);
-  const panels = mainCuts.filter((c) => expanded.includes(c.id));
+  // Each open list sits under its own cut. Where lists would overlap, the one opened last stays right under
+  // its cut and the earlier ones move down.
+  const PANEL_W = 1320;
+  const panels: { id: string; x: number; y: number }[] = [];
+  for (const id of [...expanded].reverse()) {
+    const clip = layout.find((l) => l.cut.id === id);
+    if (!clip) continue;
+    const x = clip.x;
+    let y = 0;
+    for (const p of panels) if (p.x < x + PANEL_W + 18 && x < p.x + PANEL_W + 18) y = Math.max(y, p.y + (panelH[p.id] ?? 400) + 18);
+    panels.push({ id, x, y });
+  }
 
   return (
     <div className="app">
@@ -297,7 +336,7 @@ export function App() {
               item={item}
               mode={mode}
               pxPerSec={pps}
-              expanded={expanded.includes(item.cut.id)}
+              expanded={(page === "conti" ? history : expanded).includes(item.cut.id)}
               onToggle={() => toggleCut(item.cut.id)}
               highlight={hlCut === item.cut.id}
               onPick={page === "conti" ? () => pickCut(item.cut.id, "row") : undefined}
@@ -339,10 +378,10 @@ export function App() {
           </div>
         )}
         {page === "timeline" && panels.length > 0 && (
-          <div className="panels" style={{ top: takesTop }}>
+          <div className="panels" ref={panelsBox} style={{ top: takesTop }}>
             {panels.map((c) => (
+              <div key={c.id} className="panel-slot" data-cut={c.id} style={{ left: c.x, top: c.y }}>
               <CutPanel
-                key={c.id}
                 cut={c.id}
                 takes={data?.takes[c.id]}
                 selected={new Set(selected.keys())}
@@ -351,6 +390,7 @@ export function App() {
                 onJumpGroup={jumpGroup}
                 onClose={() => toggleCut(c.id)}
               />
+              </div>
             ))}
           </div>
         )}

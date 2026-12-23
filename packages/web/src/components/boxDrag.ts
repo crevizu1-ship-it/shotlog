@@ -13,7 +13,7 @@ function worldBox(el: Element) {
 /** Snap to the grid, then step down cell by cell until the box no longer covers another box or the timeline. */
 function freeSpot(self: HTMLElement, x: number, y: number) {
   const me = worldBox(self);
-  const others = Array.from(document.querySelectorAll(".asset-group, .timeline, .panels, .conti")).filter((e) => e !== self && !self.contains(e)).map(worldBox);
+  const others = Array.from(document.querySelectorAll(".asset-group, .timeline, .panel-slot, .conti")).filter((e) => e !== self && !self.contains(e)).map(worldBox);
   let gx = Math.round(x / GRID) * GRID;
   let gy = Math.round(y / GRID) * GRID;
   const hits = (ax: number, ay: number) => others.some((o) => ax < o.x + o.w + 8 && ax + me.w + 8 > o.x && ay < o.y + o.h + 8 && ay + me.h + 8 > o.y);

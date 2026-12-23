@@ -12,6 +12,8 @@ export interface CanvasHandle {
   fit: () => void;
   /** Pan so the element with this id is centered. */
   centerOn: (elementId: string) => void;
+  /** Pan (no zoom) just enough that the element's top left part is in sight. */
+  reveal: (elementId: string) => void;
   el: () => HTMLDivElement | null;
 }
 
@@ -86,7 +88,20 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(
     setView((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
   };
 
-  useImperativeHandle(ref, () => ({ fit, centerOn, el: () => box.current }));
+  const reveal = (id: string) => {
+    const b = box.current;
+    const el = document.getElementById(id);
+    if (!b || !el) return;
+    const br = b.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    const pad = 40;
+    const top = br.top + topInset;
+    const dx = r.left < br.left + pad || r.left > br.right - 300 ? br.left + pad - r.left : 0;
+    const dy = r.top < top + pad || r.top > br.bottom - 220 ? top + Math.min(br.height * 0.3, 260) - r.top : 0;
+    if (dx || dy) setView((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
+  };
+
+  useImperativeHandle(ref, () => ({ fit, centerOn, reveal, el: () => box.current }));
 
   // Focusing a control off-screen makes the browser scroll this overflow:hidden
   // box; turn that scroll into a pan so the canvas never has a scroll offset.
