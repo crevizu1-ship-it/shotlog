@@ -245,7 +245,7 @@ figure { margin: 0; font-size: 11px; color: #8a909c; display: flex; flex-directi
 .conti-line > .conti-row, .conti-empty { background: #f6f4ee; border-left: 1px solid #b9b3a5; border-right: 1px solid #b9b3a5; }
 .conti-line:last-child > .conti-row { border-bottom: 1px solid #b9b3a5; }
 .conti-headline { position: relative; z-index: 2; }
-.conti-history { flex: none; align-self: flex-start; padding: 6px 0 18px; color: var(--text); }
+.conti-history { position: absolute; top: 0; z-index: 4; padding: 6px 0 18px; color: var(--text); }
 .conti-row { display: grid; grid-template-columns: 64px 150px 175px 375px 286px 1fr 52px; border-top: 1px solid #cfc9bb; flex: none; }
 .conti-row > * { padding: 10px 12px; border-left: 1px solid #cfc9bb; min-width: 0; }
 .conti-row > :first-child { border-left: 0; }

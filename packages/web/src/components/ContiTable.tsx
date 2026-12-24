@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api, BASE, type Cut } from "../api";
 import { clipFixed, type ClipLayout } from "../layout";
 import { cutLabel, secs } from "../util";
 import { SceneActions, SceneCell } from "./Scenes";
 
 export const CONTI_W = 1564;
+const HIST_W = 1320;
+const HIST_GAP = 18;
 const PIC_W = 150;
 const PIC_H = 200; // tall (9:16) pictures stop here
 
@@ -156,6 +158,30 @@ export function ContiTable({
   history: (cut: string) => ReactNode;
 }) {
   const body = useRef<HTMLDivElement>(null);
+  // A history opens beside its row and hangs down over the rows below without changing their height.
+  // Histories that would overlap go in further columns to the right.
+  const [cols, setCols] = useState<Record<string, number>>({});
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (!el) return;
+    const place = () => {
+      const ends: number[] = [];
+      const next: Record<string, number> = {};
+      for (const h of Array.from(el.querySelectorAll<HTMLElement>(".conti-history"))) {
+        const line = h.parentElement!;
+        const top = line.offsetTop;
+        let c = ends.findIndex((e) => e + HIST_GAP <= top);
+        if (c < 0) c = ends.length;
+        ends[c] = top + h.offsetHeight;
+        next[line.dataset.cut!] = c;
+      }
+      setCols((o) => (JSON.stringify(o) === JSON.stringify(next) ? o : next));
+    };
+    place();
+    const ro = new ResizeObserver(place);
+    el.querySelectorAll(".conti-history").forEach((h) => ro.observe(h));
+    return () => ro.disconnect();
+  });
   // Times on the finished video: cuts marked "안 씀" take no time.
   const cuts = layout.map((l) => l.cut);
   const startOf = new Map<string, number>();
@@ -276,7 +302,11 @@ export function ContiTable({
               </button>
             </div>
           </div>
-          {open.includes(cut.id) && <div className="conti-history">{history(cut.id)}</div>}
+          {open.includes(cut.id) && (
+            <div className="conti-history" style={{ left: CONTI_W + HIST_GAP + (cols[cut.id] ?? 0) * (HIST_W + HIST_GAP), width: HIST_W }}>
+              {history(cut.id)}
+            </div>
+          )}
           <InsertLine after={cut.id} onChanged={onChanged} />
           </div>
         );
